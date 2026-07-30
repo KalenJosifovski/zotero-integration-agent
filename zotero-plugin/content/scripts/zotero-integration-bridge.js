@@ -159,6 +159,13 @@ function parseRequest(data) {
     if (!data) {
         return {};
     }
+    if (typeof data === "object") {
+        const body = data.data ?? data.body ?? data.postData;
+        if (typeof body === "string") {
+            return parseRequest(body);
+        }
+        return data;
+    }
     const text = String(data);
     try {
         return JSON.parse(text);
