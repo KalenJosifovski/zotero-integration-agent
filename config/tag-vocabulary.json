@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "source": {
+    "project": "zotero-migration",
+    "taxonomy_version": "1.4",
+    "copied_on": "2026-07-30"
+  },
+  "subject_facets": {
+    "topic": {
+      "max_tags": 4,
+      "tags": [
+        "topic/ai", "topic/machine-learning", "topic/bioinformatics",
+        "topic/biology", "topic/biophysics", "topic/chemical-biology",
+        "topic/cell-biology", "topic/chemistry", "topic/cheminformatics",
+        "topic/computational-chemistry", "topic/medicinal-chemistry",
+        "topic/drug-discovery", "topic/protein-engineering",
+        "topic/neuroscience", "topic/pharmacology", "topic/economics",
+        "topic/politics-policy", "topic/technology"
+      ]
+    },
+    "method": {
+      "max_tags": 4,
+      "tags": [
+        "method/analytical-methods", "method/lab-methods",
+        "method/molecular-dynamics", "method/quantum-chemistry",
+        "method/molecular-mechanics", "method/docking", "method/cofolding",
+        "method/machine-learned-potentials", "method/free-energy",
+        "method/qsar", "method/machine-learning",
+        "method/reinforcement-learning", "method/diffusion-models",
+        "method/bioinformatics", "method/x-ray-crystallography",
+        "method/cryo-em", "method/nmr", "method/mass-spectrometry",
+        "method/synthesis", "method/flow-chemistry",
+        "method/retrosynthesis-prediction"
+      ]
+    },
+    "system": {
+      "max_tags": 4,
+      "tags": [
+        "system/protein", "system/peptide", "system/small-molecule",
+        "system/aptamer", "system/gpcr", "system/kinase",
+        "system/membrane-protein", "system/cell", "system/brain"
+      ]
+    },
+    "application": {
+      "max_tags": 3,
+      "tags": [
+        "application/admet", "application/lead-optimisation",
+        "application/drug-discovery", "application/synthesis",
+        "application/formulation", "application/lab-automation",
+        "application/diagnostics"
+      ]
+    },
+    "reaction": {
+      "max_tags": 3,
+      "tags": [
+        "reaction/c-h-activation", "reaction/cross-coupling",
+        "reaction/amide-coupling", "reaction/photoredox",
+        "reaction/cycloaddition", "reaction/cyclization",
+        "reaction/asymmetric-synthesis", "reaction/reduction",
+        "reaction/total-synthesis", "reaction/misc"
+      ]
+    }
+  },
+  "max_total_subject_tags": 12,
+  "agent_workflow_tags": [
+    "ai/pending", "ai/processed", "ai/review", "ai/failed"
+  ],
+  "user_workflow_tags": [
+    "status/to-read", "status/reading", "status/read",
+    "status/untagged", "status/unclassified"
+  ]
+}

@@ -1,0 +1,59 @@
+# Zotero Integration Agent
+
+Local, scheduled processing for Zotero items tagged `ai/pending`.
+
+This project is deliberately separate from `~/zotero-migration`. The migration
+project is historical provenance and is not imported, modified, or used as a
+runtime dependency.
+
+## Boundaries
+
+- Zotero remains the canonical owner of bibliographic data, attachments, notes,
+  tags, transactions, and sync.
+- This agent owns OMP requests, Markdown generation, Obsidian note locations,
+  local processing state, and validation before a result reaches Zotero.
+- The Zotero plugin will only read a validated result envelope and apply the
+  requested Zotero-side changes. It will not validate prose content or Obsidian
+  paths.
+
+## Controlled vocabulary
+
+`config/tag-vocabulary.json` is the live agent's canonical tag registry. It was
+copied from taxonomy version 1.4 in `~/zotero-migration/taxonomy.yaml` on
+2026-07-30.
+
+The agent may assign only canonical subject tags and `ai/*` workflow tags. It
+must preserve all user-controlled `status/*` tags. The agent may suggest a
+status change in a note, but cannot apply one.
+
+OMP proposes subject tags for each pending item. The worker only validates that
+the proposed tags and workflow state belong to this controlled vocabulary.
+
+## Initial result contract
+
+The worker keeps no per-item JSON files. It validates OMP output in memory and
+stores only small retry/path records in one SQLite database. The contract ensures
+that:
+
+- all subject tags exist in the controlled vocabulary;
+- facet and total tag limits are respected;
+- only `ai/*` workflow tags are agent-assignable;
+- Markdown frontmatter identifies the same Zotero parent item as the result;
+- generated Markdown contains the fixed literature-note section structure.
+
+The validator intentionally does not assess the truth, quality, or placement of
+note content. Those are owned by the integration agent's processing policy.
+
+## Setup order
+
+1. Install the bundled Zotero bridge plugin from `zotero-plugin/`.
+2. Configure the supplied Actions & Tags script to add `ai/pending`.
+3. Run `pixi run intake-init` to create the small local support directory and
+   register the bridge token.
+4. Run `pixi run intake-once` to process one item manually.
+5. Install the bundled LaunchAgent after manual verification.
+
+See [SETUP.md](SETUP.md) for the precise activation and verification steps.
+
+The packaged bridge supports Zotero 8–10, including the installed Zotero 9.0.6
+on this Mac.

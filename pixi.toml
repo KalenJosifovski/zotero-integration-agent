@@ -1,0 +1,13 @@
+[workspace]
+name = "zotero-integration-agent"
+channels = ["conda-forge"]
+platforms = ["osx-arm64"]
+
+[dependencies]
+python = "3.11.*"
+
+[tasks]
+test = "PYTHONPATH=src python -m unittest discover -s tests -v"
+check = "PYTHONPATH=src python -m compileall -q src tests"
+intake-init = "PYTHONPATH=src python -m zotero_integration_agent init"
+intake-once = "PYTHONPATH=src python -m zotero_integration_agent run-once"
