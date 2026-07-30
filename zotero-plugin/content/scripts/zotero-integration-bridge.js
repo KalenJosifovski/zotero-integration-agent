@@ -9,7 +9,7 @@ var ZoteroIntegrationBridge = {
 
     async startup() {
         this.register("/setup", ["POST"], this.setup.bind(this));
-        this.register("/pending", ["GET"], this.pending.bind(this));
+        this.register("/pending", ["POST"], this.pending.bind(this));
         this.register("/apply", ["POST"], this.apply.bind(this));
         Zotero.debug("[Zotero Integration Bridge] Started");
     },

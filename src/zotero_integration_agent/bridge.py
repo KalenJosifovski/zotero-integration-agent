@@ -74,7 +74,7 @@ class BridgeClient:
         :returns: pending item or `None`
         :raises BridgeError: bridge request fails
         """
-        payload = self._get("pending", {"limit": "1"})
+        payload = self._post("pending", {"limit": 1})
         items = payload.get("items")
         if not isinstance(items, list):
             raise BridgeError("bridge pending response does not contain an item list")
