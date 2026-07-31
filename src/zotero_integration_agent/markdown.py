@@ -10,9 +10,6 @@ from urllib.parse import urlencode
 from zotero_integration_agent.bridge import ZoteroItem
 
 
-MY_NOTES_HEADING = "## My Notes"
-
-
 def note_filename(item: ZoteroItem) -> str:
     """Return stable, human-readable filename ending in Zotero item key.
 
@@ -26,24 +23,21 @@ def note_filename(item: ZoteroItem) -> str:
 def render_note(
     item: ZoteroItem,
     result: dict[str, object],
-    existing: str | None = None,
 ) -> str:
-    """Render canonical Markdown while retaining user-authored notes.
+    """Render a new canonical Markdown literature note.
 
     :param item: source Zotero item
     :param result: validated OMP result
-    :param existing: existing Markdown content, if any
     :returns: complete Markdown literature note
     """
     classification = _mapping(result, "classification")
     note = _mapping(result, "note")
     tags = _string_list(classification, "subject_tags")
-    frontmatter = _frontmatter(item, tags, _created_date(existing))
+    frontmatter = _frontmatter(item, tags)
     related = _string_list(note, "related_notes")
     related_lines = "\n".join(f"- [[{entry}]]" for entry in related) or "- None yet"
     key_findings = _string_list(note, "key_findings")
     finding_lines = "\n".join(f"- {entry}" for entry in key_findings) or "- Not stated"
-    user_notes = _my_notes(existing)
     return "\n".join(
         [
             frontmatter,
@@ -68,8 +62,7 @@ def render_note(
             "## Related notes",
             related_lines,
             "",
-            MY_NOTES_HEADING,
-            user_notes,
+            "## My Notes",
             "",
         ]
     )
@@ -108,12 +101,11 @@ def write_note(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _frontmatter(item: ZoteroItem, tags: list[str], created: str) -> str:
+def _frontmatter(item: ZoteroItem, tags: list[str]) -> str:
     """Render YAML-compatible metadata from Zotero-owned source fields.
 
     :param item: source Zotero item
     :param tags: validated canonical tags
-    :param created: original note creation date
     :returns: YAML frontmatter block
     """
     creators = [_creator_name(creator) for creator in item.creators]
@@ -130,37 +122,11 @@ def _frontmatter(item: ZoteroItem, tags: list[str], created: str) -> str:
         f"source: {json.dumps(_source_kind(item), ensure_ascii=False)}",
         "tags:",
         *[f"  - {tag}" for tag in tags],
-        f"created: {created}",
+        f"created: {date.today().isoformat()}",
         f"updated: {date.today().isoformat()}",
         "---",
     ]
     return "\n".join(lines)
-
-
-def _my_notes(existing: str | None) -> str:
-    """Extract preserved user-owned note tail.
-
-    :param existing: existing Markdown content, if any
-    :returns: preserved user note text
-    """
-    if not existing or MY_NOTES_HEADING not in existing:
-        return ""
-    return existing.split(MY_NOTES_HEADING, maxsplit=1)[1].strip()
-
-
-def _created_date(existing: str | None) -> str:
-    """Keep the original created date when re-rendering a note.
-
-    :param existing: existing Markdown content, if any
-    :returns: existing or current ISO date
-    """
-    if existing:
-        match = re.search(
-            r"^created:\s*(\d{4}-\d{2}-\d{2})\s*$", existing, re.MULTILINE
-        )
-        if match:
-            return match.group(1)
-    return date.today().isoformat()
 
 
 def _slug(value: str) -> str:

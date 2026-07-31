@@ -6,19 +6,59 @@ const POINTER_MARKER = "<!-- zotero-integration-agent -->";
 
 var ZoteroIntegrationBridge = {
     endpoints: [],
+    notifierId: null,
 
     async startup() {
         this.register("/setup", ["POST"], this.setup.bind(this));
         this.register("/pending", ["POST"], this.pending.bind(this));
         this.register("/apply", ["POST"], this.apply.bind(this));
+        this.notifierId = Zotero.Notifier.registerObserver(
+            {
+                notify: async (event, type, ids) => {
+                    if (event !== "add" || type !== "item") {
+                        return;
+                    }
+                    await this.queueNewItems(ids);
+                },
+            },
+            ["item"],
+        );
         Zotero.debug("[Zotero Integration Bridge] Started");
     },
 
     async shutdown() {
+        if (this.notifierId !== null) {
+            Zotero.Notifier.unregisterObserver(this.notifierId);
+            this.notifierId = null;
+        }
         for (const path of this.endpoints) {
             delete Zotero.Server.Endpoints[path];
         }
         this.endpoints = [];
+    },
+
+    async queueNewItems(ids) {
+        const userLibraryId = Zotero.Libraries.userLibraryID;
+        const items = Zotero.Items.get(ids).filter(
+            (item) =>
+                item
+                && item.isRegularItem()
+                && !item.deleted
+                && item.libraryID === userLibraryId
+                && !item.getTags().some((entry) => entry.tag.startsWith("ai/")),
+        );
+        if (!items.length) {
+            return;
+        }
+        await Zotero.DB.executeTransaction(async () => {
+            for (const item of items) {
+                item.addTag("ai/pending", 0);
+                await item.save();
+            }
+        });
+        Zotero.debug(
+            `[Zotero Integration Bridge] Queued ${items.length} new item(s) for analysis`,
+        );
     },
 
     register(suffix, methods, handler) {
@@ -61,10 +101,11 @@ var ZoteroIntegrationBridge = {
         search.libraryID = Zotero.Libraries.userLibraryID;
         search.addCondition("tag", "is", "ai/pending");
         const ids = await search.search();
-        const limit = Math.max(1, Math.min(Number(request.limit) || 1, 10));
+        const limit = Math.max(1, Math.min(Number(request.limit) || 1, 25));
         const items = ids
             .map((id) => Zotero.Items.get(id))
             .filter((item) => item && item.isRegularItem() && !item.deleted)
+            .sort((left, right) => left.dateAdded.localeCompare(right.dateAdded))
             .slice(0, limit);
         return { items: await Promise.all(items.map((item) => serialiseItem(item))) };
     },
@@ -119,6 +160,10 @@ async function serialiseItem(item) {
                 item_key: attachment.key,
                 content_type: attachment.attachmentContentType || "",
                 path: (await attachment.getFilePathAsync()) || "",
+                requires_local_file: String(
+                    attachment.attachmentLinkMode
+                    !== Zotero.Attachments.LINK_MODE_LINKED_URL,
+                ),
             };
         }),
     );

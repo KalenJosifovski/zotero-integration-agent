@@ -10,8 +10,10 @@ runtime dependency.
 
 - Zotero remains the canonical owner of bibliographic data, attachments, notes,
   tags, transactions, and sync.
-- This agent owns OMP requests, Markdown generation, Obsidian note locations,
-  local processing state, and validation before a result reaches Zotero.
+- This agent owns one-time OMP requests, Markdown creation, the initial
+  Obsidian note location, local processing state, and validation before a
+  result reaches Zotero. Once it creates a Markdown note, that note belongs to
+  the separate Wiki Agent.
 - The Zotero plugin will only read a validated result envelope and apply the
   requested Zotero-side changes. It will not validate prose content or Obsidian
   paths.
@@ -44,6 +46,13 @@ that:
 The validator intentionally does not assess the truth, quality, or placement of
 note content. Those are owned by the integration agent's processing policy.
 
+## One-way handoff
+
+The agent creates a literature note only when no Markdown filename ending in
+`--ZOTEROITEMKEY.md` exists. It never opens, edits, moves, or deletes an
+existing Markdown note. Requeued items with an existing note are marked
+`ai/handed-off`, logged, and skipped without an OMP request.
+
 ## Setup order
 
 1. Install the bundled Zotero bridge plugin from `zotero-plugin/`.
@@ -55,5 +64,7 @@ note content. Those are owned by the integration agent's processing policy.
 
 See [SETUP.md](SETUP.md) for the precise activation and verification steps.
 
-The packaged bridge supports Zotero 8–10, including the installed Zotero 9.0.6
-on this Mac.
+The bridge queues newly added regular items itself, including items that arrive
+through Zotero sync. It waits up to 24 hours for a declared local attachment,
+then falls back to the item URL. The packaged bridge supports Zotero 8–10,
+including the installed Zotero 9.0.6 on this Mac.

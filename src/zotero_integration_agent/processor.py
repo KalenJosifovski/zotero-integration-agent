@@ -4,6 +4,8 @@ import hashlib
 import json
 import logging
 import secrets
+from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from zotero_integration_agent.bridge import BridgeClient, BridgeError, ZoteroItem
@@ -19,6 +21,9 @@ from zotero_integration_agent.state import ItemState, StateStore
 from zotero_integration_agent.tags import TagVocabulary
 
 
+SOURCE_WAIT_LIMIT = timedelta(hours=24)
+
+
 def process_one(settings: Settings, logger: logging.Logger) -> str:
     """Process first pending Zotero item and return concise outcome.
 
@@ -28,21 +33,35 @@ def process_one(settings: Settings, logger: logging.Logger) -> str:
     """
     token = settings.token_path.read_text(encoding="utf-8").strip()
     client = BridgeClient(settings.bridge_url, token)
-    item = client.next_pending()
-    if item is None:
+    items = client.pending_items()
+    if not items:
         return "No pending Zotero items."
 
     store = StateStore(settings.state_path)
     try:
-        return _process_item(item, client, store, settings, logger)
-    except (BridgeError, OmpError, OSError) as error:
-        logger.exception("Processing %s failed", item.item_key)
-        store.record_failure(item.item_key, str(error))
-        try:
-            client.apply(item, [], "ai/failed", pointer_html(_known_path(store, item)))
-        except BridgeError:
-            logger.exception("Could not mark %s as ai/failed in Zotero", item.item_key)
-        return f"Failed {item.item_key}: {error}"
+        deferred_items: list[str] = []
+        for item in items:
+            if not _existing_note_path(
+                item, store, settings
+            ) and _wait_for_local_source(item, store):
+                deferred_items.append(item.item_key)
+                continue
+            store.clear_source_wait(item.item_key)
+            try:
+                return _process_item(item, client, store, settings, logger)
+            except (BridgeError, OmpError, OSError) as error:
+                logger.exception("Processing %s failed", item.item_key)
+                store.record_failure(item.item_key, str(error))
+                try:
+                    client.apply(
+                        item, [], "ai/failed", pointer_html(_known_path(store, item))
+                    )
+                except BridgeError:
+                    logger.exception(
+                        "Could not mark %s as ai/failed in Zotero", item.item_key
+                    )
+                return f"Failed {item.item_key}: {error}"
+        return f"Waiting for local attachments: {', '.join(deferred_items)}"
     finally:
         store.close()
 
@@ -73,7 +92,7 @@ def _process_item(
     settings: Settings,
     logger: logging.Logger,
 ) -> str:
-    """Analyse, render, and apply one Zotero item.
+    """Hand off one Zotero item by creating its first Markdown note.
 
     :param item: pending Zotero item
     :param client: authenticated bridge client
@@ -82,6 +101,23 @@ def _process_item(
     :param logger: configured application logger
     :returns: processing outcome string
     """
+    handed_off_path = _existing_note_path(item, store, settings)
+    if handed_off_path:
+        workflow_tag = "ai/handed-off"
+        client.apply(item, [], workflow_tag, pointer_html(handed_off_path))
+        store.save(
+            ItemState(
+                item_key=item.item_key,
+                relative_path=handed_off_path,
+                source_fingerprint=_fingerprint(item),
+                status=workflow_tag,
+            )
+        )
+        logger.info(
+            "Skipped %s: note already handed off at %s", item.item_key, handed_off_path
+        )
+        return f"Skipped {item.item_key}: already handed off."
+
     vocabulary = TagVocabulary.from_file(settings.vocabulary_path)
     result = analyse_item(item, vocabulary, settings.omp_bin, settings.model)
     classification = _mapping(result, "classification")
@@ -90,11 +126,9 @@ def _process_item(
         _string_list(classification, "subject_tags") if not needs_review else []
     )
     workflow_tag = "ai/review" if needs_review else "ai/processed"
-    state = store.get(item.item_key)
-    filename = state.relative_path if state else f"01_Literature/{note_filename(item)}"
+    filename = f"01_Literature/{note_filename(item)}"
     note_path = settings.vault_dir / filename
-    existing = note_path.read_text(encoding="utf-8") if note_path.exists() else None
-    markdown = render_note(item, result, existing)
+    markdown = render_note(item, result)
     write_note(note_path, markdown)
     client.apply(item, subject_tags, workflow_tag, pointer_html(filename))
     store.save(
@@ -109,6 +143,33 @@ def _process_item(
     return f"Processed {item.item_key} as {workflow_tag}."
 
 
+def _existing_note_path(
+    item: ZoteroItem, store: StateStore, settings: Settings
+) -> str | None:
+    """Find an existing handoff note without opening its contents.
+
+    :param item: pending Zotero item
+    :param store: durable local state store
+    :param settings: local integration-agent settings
+    :returns: relative Markdown path when the item has already been handed off
+    """
+    state = store.get(item.item_key)
+    candidates = [state.relative_path] if state and state.relative_path else []
+    candidates.extend(
+        path.relative_to(settings.vault_dir).as_posix()
+        for path in settings.literature_dir.glob(f"*--{item.item_key}.md")
+        if path.is_file()
+    )
+    return next(
+        (
+            relative_path
+            for relative_path in candidates
+            if (settings.vault_dir / relative_path).is_file()
+        ),
+        None,
+    )
+
+
 def _known_path(store: StateStore, item: ZoteroItem) -> str:
     """Return known or deterministic relative note path for failure pointer.
 
@@ -118,6 +179,44 @@ def _known_path(store: StateStore, item: ZoteroItem) -> str:
     """
     state = store.get(item.item_key)
     return state.relative_path if state else f"01_Literature/{note_filename(item)}"
+
+
+def _wait_for_local_source(item: ZoteroItem, store: StateStore) -> bool:
+    """Return whether an item should wait for an expected local attachment.
+
+    :param item: pending Zotero item
+    :param store: durable state for source wait timing
+    :returns: whether processing should defer until a future worker run
+    """
+    if _has_usable_local_source(item) or not _has_unavailable_local_attachment(item):
+        return False
+    return store.source_wait_elapsed(item.item_key) < SOURCE_WAIT_LIMIT
+
+
+def _has_usable_local_source(item: ZoteroItem) -> bool:
+    """Return whether an item has a locally readable PDF or HTML snapshot.
+
+    :param item: pending Zotero item
+    :returns: whether a supported local source file exists
+    """
+    return any(
+        attachment.get("content_type") in {"application/pdf", "text/html"}
+        and Path(attachment.get("path", "")).is_file()
+        for attachment in item.attachments
+    )
+
+
+def _has_unavailable_local_attachment(item: ZoteroItem) -> bool:
+    """Return whether Zotero expects a local attachment that is not available.
+
+    :param item: pending Zotero item
+    :returns: whether an expected local attachment has no readable path
+    """
+    return any(
+        attachment.get("requires_local_file") == "true"
+        and not Path(attachment.get("path", "")).is_file()
+        for attachment in item.attachments
+    )
 
 
 def _fingerprint(item: ZoteroItem) -> str:

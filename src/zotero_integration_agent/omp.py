@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from pathlib import Path
 
 from zotero_integration_agent.bridge import ZoteroItem
 from zotero_integration_agent.contracts import ContractValidationError, validate_result
@@ -97,15 +98,7 @@ def _prompt(item: ZoteroItem, vocabulary: TagVocabulary, correction: str) -> str
     :param correction: validation feedback from prior attempt
     :returns: complete OMP prompt
     """
-    sources = {
-        "pdf_paths": [
-            attachment.get("path", "")
-            for attachment in item.attachments
-            if attachment.get("content_type") == "application/pdf"
-            and attachment.get("path")
-        ],
-        "url": item.fields.get("url", ""),
-    }
+    sources = _sources(item)
     allowed_tags = sorted(vocabulary.subject_tags)
     payload = {
         "item": {
@@ -122,9 +115,10 @@ def _prompt(item: ZoteroItem, vocabulary: TagVocabulary, correction: str) -> str
     return "\n\n".join(
         part
         for part in [
-            "You create one literature note for a Zotero item. Use local PDFs with the read tool "
-            "when supplied. If no readable local source exists, inspect the URL with the browser tool "
-            "when useful; otherwise analyse supplied metadata. Do not write files or run shell commands.",
+            "You create one literature note for a Zotero item. Read local sources in the supplied "
+            "priority order. Do not use the browser while any readable local source exists. Use the "
+            "browser URL only when no readable local source is supplied; otherwise analyse supplied "
+            "metadata. Do not write files or run shell commands.",
             "Return JSON only with exactly this shape: "
             '{"classification":{"subject_tags":["canonical/tag"],"needs_review":false},'
             '"note":{"summary":"...","key_findings":["..."],"methods":"...",'
@@ -136,6 +130,35 @@ def _prompt(item: ZoteroItem, vocabulary: TagVocabulary, correction: str) -> str
         ]
         if part
     )
+
+
+def _sources(item: ZoteroItem) -> dict[str, list[str] | str]:
+    """Return usable local sources in their required analysis priority.
+
+    :param item: Zotero item with attachment descriptors
+    :returns: local source paths and optional live URL
+    """
+    pdf_paths: list[str] = []
+    snapshot_text_paths: list[str] = []
+    snapshot_html_paths: list[str] = []
+    for attachment in item.attachments:
+        path = Path(attachment.get("path", ""))
+        if not path.is_file():
+            continue
+        if attachment.get("content_type") == "application/pdf":
+            pdf_paths.append(str(path))
+        elif attachment.get("content_type") == "text/html":
+            extracted_text = path.parent / ".zotero-ft-cache"
+            if extracted_text.is_file():
+                snapshot_text_paths.append(str(extracted_text))
+            else:
+                snapshot_html_paths.append(str(path))
+    return {
+        "pdf_paths": pdf_paths,
+        "snapshot_text_paths": snapshot_text_paths,
+        "snapshot_html_paths": snapshot_html_paths,
+        "url": item.fields.get("url", ""),
+    }
 
 
 def _extract_json(output: str) -> dict[str, object]:

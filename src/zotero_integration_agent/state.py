@@ -2,7 +2,7 @@
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 
@@ -35,6 +35,14 @@ class StateStore:
                 status TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 last_error TEXT
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS source_deferral (
+                item_key TEXT PRIMARY KEY,
+                started_at TEXT NOT NULL
             )
             """
         )
@@ -99,6 +107,38 @@ class StateStore:
                 last_error = excluded.last_error
             """,
             (item_key, _timestamp(), error[:1000]),
+        )
+        self._connection.commit()
+
+    def source_wait_elapsed(
+        self, item_key: str, now: datetime | None = None
+    ) -> timedelta:
+        """Record or return elapsed time while waiting for a local source.
+
+        :param item_key: Zotero item key awaiting a local attachment
+        :param now: current UTC time, supplied by tests when needed
+        :returns: elapsed time since the first unavailable-source observation
+        """
+        row = self._connection.execute(
+            "SELECT started_at FROM source_deferral WHERE item_key = ?", (item_key,)
+        ).fetchone()
+        current_time = now or datetime.now(UTC)
+        if row:
+            return current_time - datetime.fromisoformat(row[0])
+        self._connection.execute(
+            "INSERT INTO source_deferral (item_key, started_at) VALUES (?, ?)",
+            (item_key, current_time.isoformat()),
+        )
+        self._connection.commit()
+        return timedelta()
+
+    def clear_source_wait(self, item_key: str) -> None:
+        """Remove a resolved local-source wait record.
+
+        :param item_key: Zotero item key with a source now available or bypassed
+        """
+        self._connection.execute(
+            "DELETE FROM source_deferral WHERE item_key = ?", (item_key,)
         )
         self._connection.commit()
 

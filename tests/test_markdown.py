@@ -41,27 +41,19 @@ def make_result() -> dict[str, object]:
 
 
 class MarkdownTests(unittest.TestCase):
-    """Verify stable note paths and user-note preservation."""
+    """Verify stable note paths and newly rendered notes."""
 
     def test_filename_includes_stable_zotero_key(self) -> None:
         """Include Zotero key even when title-derived slug changes later."""
         assert note_filename(make_item()).endswith("--ABCD1234.md")
 
-    def test_render_preserves_my_notes(self) -> None:
-        """Preserve user-owned tail while replacing generated sections."""
-        existing = "# Old\n\n## My Notes\n\nMy experimental thought.\n"
-        rendered = render_note(make_item(), make_result(), existing)
+    def test_render_creates_fixed_literature_note_structure(self) -> None:
+        """Create a new note with canonical metadata and sections."""
+        rendered = render_note(make_item(), make_result())
 
         assert "## Summary\nSummary." in rendered
-        assert "## My Notes\nMy experimental thought." in rendered
+        assert "## My Notes" in rendered
         assert "zotero_uri: zotero://select/library/items/ABCD1234" in rendered
-
-    def test_render_preserves_created_date(self) -> None:
-        """Keep original note creation date while refreshing generated content."""
-        existing = "---\ncreated: 2026-01-15\n---\n\n## My Notes\n\nKeep this.\n"
-        rendered = render_note(make_item(), make_result(), existing)
-
-        assert "created: 2026-01-15" in rendered
 
     def test_obsidian_uri_targets_wiki_vault(self) -> None:
         """Create URI for configured Obsidian vault name."""

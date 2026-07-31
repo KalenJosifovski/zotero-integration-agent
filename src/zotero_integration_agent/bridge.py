@@ -68,17 +68,18 @@ class BridgeClient:
         self._base_path = parsed.path.rstrip("/")
         self._token = token
 
-    def next_pending(self) -> ZoteroItem | None:
-        """Return first pending Zotero item, if any.
+    def pending_items(self, limit: int = 25) -> list[ZoteroItem]:
+        """Return a bounded batch of pending Zotero items.
 
-        :returns: pending item or `None`
+        :param limit: maximum number of pending items to return
+        :returns: pending items in Zotero creation order
         :raises BridgeError: bridge request fails
         """
-        payload = self._post("pending", {"limit": 1})
+        payload = self._post("pending", {"limit": limit})
         items = payload.get("items")
         if not isinstance(items, list):
             raise BridgeError("bridge pending response does not contain an item list")
-        return ZoteroItem.from_mapping(items[0]) if items else None
+        return [ZoteroItem.from_mapping(item) for item in items]
 
     def apply(
         self,

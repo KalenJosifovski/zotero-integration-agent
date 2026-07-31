@@ -20,16 +20,13 @@ Zotero's localhost connector server and requires a random token stored with
 mode `0600` in the agent support directory. Its update manifest is hosted as a
 GitHub release asset solely because Zotero 9 requires an HTTPS update URL.
 
-## 2. Configure automatic queueing
+## 2. Automatic queueing
 
-In **Tools → Actions & Tags**, create an enabled action:
-
-- Event: `createItem`
-- Operation: `Script`
-- Script: paste [`actions-and-tags/create-item.js`](actions-and-tags/create-item.js)
-
-This adds `ai/pending` to a newly created regular item, or to the regular parent
-when the event is an attachment. It does not alter subject or `status/*` tags.
+The bridge queues every newly added regular item in your personal library with
+`ai/pending`, including items that arrive through Zotero sync. It ignores
+attachments, notes, annotations, and items that already have an `ai/*` workflow
+tag. Disable the old `zotero-integration-agent` rule in **Actions & Tags** after
+installing this bridge version.
 
 ## 3. Register the worker
 
@@ -63,14 +60,23 @@ lost token, reinstall the bridge, then repeat this step.
    - a canonical Markdown note exists in `~/LLM_wiki/wiki/01_Literature/` and
      ends in `--ZOTEROITEMKEY.md`;
    - its frontmatter contains the matching `zotero_key` and `zotero_uri`;
-   - the source Zotero item has one `ai/processed`, `ai/review`, or `ai/failed`
+   - the source Zotero item has one `ai/processed`, `ai/review`, `ai/failed`,
+     or `ai/handed-off`
      tag, plus any approved canonical subject tags;
    - Zotero has one child note with the **AI Literature Note** pointer.
 
 `ai/review` means the note was made but the suggested subject tags were not
-applied. Add or adjust tags manually, then requeue by applying `ai/pending`.
+applied. Add or adjust tags manually; requeuing is unnecessary because the
+Zotero agent will not rewrite an existing note.
 `ai/failed` means the worker kept a concise diagnostic in `state.sqlite`; check
 `agent.log`, fix the cause, then requeue.
+`ai/handed-off` means a requeued item already had its Markdown handoff note, so
+the worker left it untouched.
+
+When Zotero reports a locally stored PDF or snapshot that has not downloaded
+yet, the worker leaves the item as `ai/pending` and retries for up to 24 hours.
+It reads local PDFs, then Zotero's extracted snapshot text, then raw snapshot
+HTML. Only after the wait expires does it use the live URL.
 
 ## 5. Enable the scheduled worker
 

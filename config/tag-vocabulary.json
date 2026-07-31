@@ -15,7 +15,7 @@
         "topic/computational-chemistry", "topic/medicinal-chemistry",
         "topic/drug-discovery", "topic/protein-engineering",
         "topic/neuroscience", "topic/pharmacology", "topic/economics",
-        "topic/politics-policy", "topic/technology"
+        "topic/politics-policy", "topic/technology", "topic/data-science"
       ]
     },
     "method": {

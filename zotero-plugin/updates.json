@@ -3,8 +3,8 @@
     "zotero-integration-bridge@kalenjosifovski.com": {
       "updates": [
         {
-          "version": "0.2.4",
-          "update_link": "https://github.com/KalenJosifovski/zotero-integration-agent/releases/download/v0.2.4/zotero-integration-bridge.xpi",
+          "version": "0.2.5",
+          "update_link": "https://github.com/KalenJosifovski/zotero-integration-agent/releases/download/v0.2.5/zotero-integration-bridge.xpi",
           "applications": {
             "zotero": {
               "strict_min_version": "7.999",

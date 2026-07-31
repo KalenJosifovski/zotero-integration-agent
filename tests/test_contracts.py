@@ -43,6 +43,13 @@ class ContractValidationTests(unittest.TestCase):
         """Accept result with canonical tags and required note fields."""
         validate_result(make_result(), self.vocabulary)
 
+    def test_accepts_data_science_topic_tag(self) -> None:
+        """Accept the canonical data-science topic tag."""
+        result = make_result()
+        result["classification"]["subject_tags"] = ["topic/data-science"]
+
+        validate_result(result, self.vocabulary)
+
     def test_rejects_unknown_subject_tag(self) -> None:
         """Reject tag outside copied migration vocabulary."""
         result = make_result()
