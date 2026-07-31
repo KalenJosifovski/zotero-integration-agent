@@ -3,10 +3,12 @@
 const BRIDGE_PREFIX = "/zotero-integration/v1";
 const TOKEN_PREF = "extensions.zoteroIntegrationBridge.bridgeToken";
 const POINTER_MARKER = "<!-- zotero-integration-agent -->";
+const CONNECTOR_SETTLE_DELAY_MS = 3000;
 
 var ZoteroIntegrationBridge = {
     endpoints: [],
     notifierId: null,
+    pendingTimers: new Map(),
 
     async startup() {
         this.register("/setup", ["POST"], this.setup.bind(this));
@@ -15,13 +17,18 @@ var ZoteroIntegrationBridge = {
         this.notifierId = Zotero.Notifier.registerObserver(
             {
                 notify: async (event, type, ids) => {
-                    if (event !== "add" || type !== "item") {
+                    if (type !== "item") {
                         return;
                     }
-                    await this.queueNewItems(ids);
+                    if (event === "add") {
+                        this.scheduleNewItems(ids);
+                    } else if (event === "modify") {
+                        this.reschedulePendingItems(ids);
+                    }
                 },
             },
             ["item"],
+            "zotero-integration-bridge",
         );
         Zotero.debug("[Zotero Integration Bridge] Started");
     },
@@ -31,15 +38,33 @@ var ZoteroIntegrationBridge = {
             Zotero.Notifier.unregisterObserver(this.notifierId);
             this.notifierId = null;
         }
+        for (const timer of this.pendingTimers.values()) {
+            clearTimeout(timer);
+        }
+        this.pendingTimers.clear();
         for (const path of this.endpoints) {
             delete Zotero.Server.Endpoints[path];
         }
         this.endpoints = [];
     },
 
-    async queueNewItems(ids) {
+    scheduleNewItems(ids) {
+        for (const item of this.queueableItems(ids)) {
+            this.scheduleItem(item.id);
+        }
+    },
+
+    reschedulePendingItems(ids) {
+        for (const id of ids) {
+            if (this.pendingTimers.has(id)) {
+                this.scheduleItem(id);
+            }
+        }
+    },
+
+    queueableItems(ids) {
         const userLibraryId = Zotero.Libraries.userLibraryID;
-        const items = Zotero.Items.get(ids).filter(
+        return Zotero.Items.get(ids).filter(
             (item) =>
                 item
                 && item.isRegularItem()
@@ -47,18 +72,28 @@ var ZoteroIntegrationBridge = {
                 && item.libraryID === userLibraryId
                 && !item.getTags().some((entry) => entry.tag.startsWith("ai/")),
         );
-        if (!items.length) {
+    },
+
+    scheduleItem(id) {
+        const existingTimer = this.pendingTimers.get(id);
+        if (existingTimer) {
+            clearTimeout(existingTimer);
+        }
+        const timer = setTimeout(() => {
+            this.pendingTimers.delete(id);
+            void this.queueSettledItem(id).catch((error) => Zotero.logError(error));
+        }, CONNECTOR_SETTLE_DELAY_MS);
+        this.pendingTimers.set(id, timer);
+    },
+
+    async queueSettledItem(id) {
+        const item = Zotero.Items.get(id);
+        if (!this.queueableItems([id]).length) {
             return;
         }
-        await Zotero.DB.executeTransaction(async () => {
-            for (const item of items) {
-                item.addTag("ai/pending", 0);
-                await item.save();
-            }
-        });
-        Zotero.debug(
-            `[Zotero Integration Bridge] Queued ${items.length} new item(s) for analysis`,
-        );
+        item.addTag("ai/pending", 0);
+        await item.saveTx();
+        Zotero.debug(`[Zotero Integration Bridge] Queued item ${item.key} for analysis`);
     },
 
     register(suffix, methods, handler) {
