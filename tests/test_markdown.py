@@ -54,6 +54,7 @@ class MarkdownTests(unittest.TestCase):
         assert "## Summary\nSummary." in rendered
         assert "## My Notes" in rendered
         assert "zotero_uri: zotero://select/library/items/ABCD1234" in rendered
+        assert "status/to-read" not in rendered
 
     def test_obsidian_uri_targets_wiki_vault(self) -> None:
         """Create URI for configured Obsidian vault name."""

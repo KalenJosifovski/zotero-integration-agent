@@ -24,9 +24,10 @@ runtime dependency.
 copied from taxonomy version 1.4 in `~/zotero-migration/taxonomy.yaml` on
 2026-07-30.
 
-The agent may assign only canonical subject tags and `ai/*` workflow tags. It
-must preserve all user-controlled `status/*` tags. The agent may suggest a
-status change in a note, but cannot apply one.
+The bridge assigns `status/to-read` only when it first queues a newly added
+item. It otherwise preserves all user-controlled `status/*` tags. The agent
+may assign canonical subject tags and `ai/*` workflow tags, but does not copy
+status tags into the Markdown note or change a status after initial queueing.
 
 OMP proposes subject tags for each pending item. The worker only validates that
 the proposed tags and workflow state belong to this controlled vocabulary.
@@ -68,10 +69,11 @@ See [SETUP.md](SETUP.md) for the precise activation and verification steps.
 The bridge queues newly added regular items itself, including items that arrive
 through Zotero sync. Browser Connector saves may update an item several times,
 so the bridge waits until an item's updates have been quiet for three seconds
-before adding `ai/pending`. This prevents Connector metadata or attachment
-updates from overwriting the workflow tag. It waits up to 24 hours for a
-declared local attachment, then falls back to the item URL. The packaged bridge
-supports Zotero 8–10, including the installed Zotero 9.0.6 on this Mac.
+before adding `status/to-read` and `ai/pending`. This prevents Connector
+metadata or attachment updates from overwriting the workflow tags. It waits up
+to 24 hours for a declared local attachment, then falls back to the item URL.
+The packaged bridge supports Zotero 8–10, including the installed Zotero 9.0.6
+on this Mac.
 
 ## Add-on updates
 

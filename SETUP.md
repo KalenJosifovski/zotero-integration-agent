@@ -23,10 +23,11 @@ GitHub release asset solely because Zotero 9 requires an HTTPS update URL.
 ## 2. Automatic queueing
 
 The bridge queues every newly added regular item in your personal library with
-`ai/pending`, including items that arrive through Zotero sync. It ignores
-attachments, notes, annotations, and items that already have an `ai/*` workflow
-tag. Disable the old `zotero-integration-agent` rule in **Actions & Tags** after
-installing this bridge version.
+`status/to-read` and `ai/pending`, including items that arrive through Zotero
+sync. It preserves an existing `status/*` tag, and ignores attachments, notes,
+annotations, and items that already have an `ai/*` workflow tag. Disable the old
+`zotero-integration-agent` rule in **Actions & Tags** after installing this bridge
+version.
 
 ## 3. Register the worker
 
@@ -62,7 +63,8 @@ lost token, reinstall the bridge, then repeat this step.
    - its frontmatter contains the matching `zotero_key` and `zotero_uri`;
    - the source Zotero item has one `ai/processed`, `ai/review`, `ai/failed`,
      or `ai/handed-off`
-     tag, plus any approved canonical subject tags;
+     tag, a human-controlled `status/*` tag (initially `status/to-read`), and
+     any approved canonical subject tags;
    - Zotero has one child note with the **AI Literature Note** pointer.
 
 `ai/review` means the note was made but the suggested subject tags were not

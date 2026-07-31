@@ -91,6 +91,9 @@ var ZoteroIntegrationBridge = {
         if (!this.queueableItems([id]).length) {
             return;
         }
+        if (!item.getTags().some((entry) => entry.tag.startsWith("status/"))) {
+            item.addTag("status/to-read", 0);
+        }
         item.addTag("ai/pending", 0);
         await item.saveTx();
         Zotero.debug(`[Zotero Integration Bridge] Queued item ${item.key} for analysis`);
