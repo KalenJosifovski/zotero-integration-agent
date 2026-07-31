@@ -56,7 +56,8 @@ existing Markdown note. Requeued items with an existing note are marked
 ## Setup order
 
 1. Install the bundled Zotero bridge plugin from `zotero-plugin/`.
-2. Configure the supplied Actions & Tags script to add `ai/pending`.
+2. Disable any old Actions & Tags rule that adds `ai/pending`; the bridge owns
+   this handoff directly.
 3. Run `pixi run intake-init` to create the small local support directory and
    register the bridge token.
 4. Run `pixi run intake-once` to process one item manually.
@@ -65,6 +66,16 @@ existing Markdown note. Requeued items with an existing note are marked
 See [SETUP.md](SETUP.md) for the precise activation and verification steps.
 
 The bridge queues newly added regular items itself, including items that arrive
-through Zotero sync. It waits up to 24 hours for a declared local attachment,
-then falls back to the item URL. The packaged bridge supports Zotero 8–10,
-including the installed Zotero 9.0.6 on this Mac.
+through Zotero sync. Browser Connector saves may update an item several times,
+so the bridge waits until an item's updates have been quiet for three seconds
+before adding `ai/pending`. This prevents Connector metadata or attachment
+updates from overwriting the workflow tag. It waits up to 24 hours for a
+declared local attachment, then falls back to the item URL. The packaged bridge
+supports Zotero 8–10, including the installed Zotero 9.0.6 on this Mac.
+
+## Add-on updates
+
+The bridge uses Zotero's add-on update feed. To check immediately, open
+**Tools → Plugins**, open the gear menu, and choose **Check for Updates**.
+Install the offered bridge update and restart Zotero. No manual XPI download is
+needed for later releases.
