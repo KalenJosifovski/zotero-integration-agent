@@ -3,12 +3,14 @@
 import logging
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from zotero_integration_agent.bridge import ZoteroItem
 from zotero_integration_agent.config import Settings
 from zotero_integration_agent.processor import (
+    PDF_ACQUISITION_GRACE_PERIOD,
     SOURCE_WAIT_LIMIT,
     _process_item,
     _wait_for_local_source,
@@ -93,7 +95,24 @@ class ProcessorTests(unittest.TestCase):
             support_dir.mkdir()
             (support_dir / "bridge-token").write_text("token\n", encoding="utf-8")
             settings = Settings(root, support_dir, root / "wiki")
-            ready_item = make_item()
+            pdf_path = root / "article.pdf"
+            pdf_path.write_bytes(b"%PDF")
+            item = make_item()
+            ready_item = ZoteroItem(
+                library_id=item.library_id,
+                item_key=item.item_key,
+                title=item.title,
+                creators=item.creators,
+                fields=item.fields,
+                tags=item.tags,
+                attachments=[
+                    {
+                        "content_type": "application/pdf",
+                        "path": str(pdf_path),
+                        "requires_local_file": "true",
+                    }
+                ],
+            )
 
             with (
                 patch(
@@ -119,6 +138,32 @@ class ProcessorTests(unittest.TestCase):
                 store, "source_wait_elapsed", return_value=SOURCE_WAIT_LIMIT
             ):
                 should_wait = _wait_for_local_source(make_waiting_item(), store)
+            store.close()
+
+        assert not should_wait
+
+    def test_new_item_waits_for_pdf_acquisition(self) -> None:
+        """Defer a new item briefly to allow automatic PDF retrieval."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = StateStore(Path(temporary_directory) / "state.sqlite")
+            with patch.object(
+                store, "source_wait_elapsed", return_value=timedelta()
+            ):
+                should_wait = _wait_for_local_source(make_item(), store)
+            store.close()
+
+        assert should_wait
+
+    def test_pdf_acquisition_grace_allows_url_fallback(self) -> None:
+        """Process an item when the PDF-acquisition grace period expires."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = StateStore(Path(temporary_directory) / "state.sqlite")
+            with patch.object(
+                store,
+                "source_wait_elapsed",
+                return_value=PDF_ACQUISITION_GRACE_PERIOD,
+            ):
+                should_wait = _wait_for_local_source(make_item(), store)
             store.close()
 
         assert not should_wait

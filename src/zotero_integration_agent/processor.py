@@ -22,6 +22,7 @@ from zotero_integration_agent.tags import TagVocabulary
 
 
 SOURCE_WAIT_LIMIT = timedelta(hours=24)
+PDF_ACQUISITION_GRACE_PERIOD = timedelta(minutes=10)
 
 
 def process_one(settings: Settings, logger: logging.Logger) -> str:
@@ -61,7 +62,7 @@ def process_one(settings: Settings, logger: logging.Logger) -> str:
                         "Could not mark %s as ai/failed in Zotero", item.item_key
                     )
                 return f"Failed {item.item_key}: {error}"
-        return f"Waiting for local attachments: {', '.join(deferred_items)}"
+        return f"Waiting for PDF acquisition or local attachments: {', '.join(deferred_items)}"
     finally:
         store.close()
 
@@ -182,15 +183,20 @@ def _known_path(store: StateStore, item: ZoteroItem) -> str:
 
 
 def _wait_for_local_source(item: ZoteroItem, store: StateStore) -> bool:
-    """Return whether an item should wait for an expected local attachment.
+    """Return whether an item should wait for a local attachment.
 
     :param item: pending Zotero item
     :param store: durable state for source wait timing
     :returns: whether processing should defer until a future worker run
     """
-    if _has_usable_local_source(item) or not _has_unavailable_local_attachment(item):
+    if _has_usable_local_source(item):
         return False
-    return store.source_wait_elapsed(item.item_key) < SOURCE_WAIT_LIMIT
+    wait_limit = (
+        SOURCE_WAIT_LIMIT
+        if _has_unavailable_local_attachment(item)
+        else PDF_ACQUISITION_GRACE_PERIOD
+    )
+    return store.source_wait_elapsed(item.item_key) < wait_limit
 
 
 def _has_usable_local_source(item: ZoteroItem) -> bool:

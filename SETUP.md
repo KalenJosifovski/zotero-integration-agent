@@ -75,10 +75,11 @@ Zotero agent will not rewrite an existing note.
 `ai/handed-off` means a requeued item already had its Markdown handoff note, so
 the worker left it untouched.
 
-When Zotero reports a locally stored PDF or snapshot that has not downloaded
-yet, the worker leaves the item as `ai/pending` and retries for up to 24 hours.
-It reads local PDFs, then Zotero's extracted snapshot text, then raw snapshot
-HTML. Only after the wait expires does it use the live URL.
+The worker leaves a new item as `ai/pending` for 10 minutes to allow automatic
+PDF retrieval to finish. If Zotero reports a locally stored PDF or snapshot
+that has not downloaded yet, it instead waits for up to 24 hours. It reads local
+PDFs, then Zotero's extracted snapshot text, then raw snapshot HTML. Only after
+the applicable wait expires does it use the live URL.
 
 ## 5. Enable the scheduled worker
 
