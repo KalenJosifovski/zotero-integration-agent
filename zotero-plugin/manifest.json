@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero Integration Bridge",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Local bridge for the Zotero Integration Agent.",
   "author": "Kalen Josifovski",
   "homepage_url": "https://github.com/KalenJosifovski/zotero-integration-agent",
