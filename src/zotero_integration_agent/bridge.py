@@ -86,26 +86,25 @@ class BridgeClient:
         item: ZoteroItem,
         subject_tags: list[str],
         workflow_tag: str,
-        pointer_html: str,
+        pointer_html: str | None = None,
     ) -> None:
         """Apply agent-owned Zotero changes in one plugin transaction.
 
         :param item: Zotero item to update
         :param subject_tags: canonical subject tags to add
         :param workflow_tag: replacement `ai/*` state
-        :param pointer_html: compact Obsidian pointer note HTML
+        :param pointer_html: optional compact Obsidian pointer note HTML
         :raises BridgeError: bridge request fails
         """
-        self._post(
-            "apply",
-            {
-                "library_id": item.library_id,
-                "item_key": item.item_key,
-                "subject_tags": subject_tags,
-                "workflow_tag": workflow_tag,
-                "pointer_html": pointer_html,
-            },
-        )
+        payload: dict[str, object] = {
+            "library_id": item.library_id,
+            "item_key": item.item_key,
+            "subject_tags": subject_tags,
+            "workflow_tag": workflow_tag,
+        }
+        if pointer_html is not None:
+            payload["pointer_html"] = pointer_html
+        self._post("apply", payload)
 
     def setup(self, token: str) -> None:
         """Register first bridge token in the Zotero plugin.

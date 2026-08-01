@@ -22,8 +22,10 @@ var ZoteroIntegrationBridge = {
                     }
                     if (event === "add") {
                         this.scheduleNewItems(ids);
+                        this.scheduleNeedsFulltextParents(ids);
                     } else if (event === "modify") {
                         this.reschedulePendingItems(ids);
+                        this.scheduleNeedsFulltextParents(ids);
                     }
                 },
             },
@@ -60,6 +62,53 @@ var ZoteroIntegrationBridge = {
                 this.scheduleItem(id);
             }
         }
+    },
+
+    scheduleNeedsFulltextParents(ids) {
+        for (const attachment of Zotero.Items.get(ids)) {
+            const isFullTextAttachment = attachment
+                && attachment.isAttachment()
+                && ["application/pdf", "text/html"].includes(attachment.attachmentContentType);
+            if (!isFullTextAttachment || !attachment.parentItemID) {
+                continue;
+            }
+            const parent = Zotero.Items.get(attachment.parentItemID);
+            if (
+                parent
+                && parent.isRegularItem()
+                && parent.getTags().some((entry) => entry.tag === "ai/needs-fulltext")
+            ) {
+                this.scheduleNeedsFulltextRequeue(parent.id);
+            }
+        }
+    },
+
+    scheduleNeedsFulltextRequeue(id) {
+        const existingTimer = this.pendingTimers.get(id);
+        if (existingTimer) {
+            clearTimeout(existingTimer);
+        }
+        const timer = setTimeout(() => {
+            this.pendingTimers.delete(id);
+            void this.requeueNeedsFulltextItem(id).catch((error) => Zotero.logError(error));
+        }, CONNECTOR_SETTLE_DELAY_MS);
+        this.pendingTimers.set(id, timer);
+    },
+
+    async requeueNeedsFulltextItem(id) {
+        const item = Zotero.Items.get(id);
+        if (
+            !item
+            || !item.isRegularItem()
+            || item.deleted
+            || !item.getTags().some((entry) => entry.tag === "ai/needs-fulltext")
+        ) {
+            return;
+        }
+        item.removeTag("ai/needs-fulltext");
+        item.addTag("ai/pending", 0);
+        await item.saveTx();
+        Zotero.debug(`[Zotero Integration Bridge] Requeued ${item.key} after attachment update`);
     },
 
     queueableItems(ids) {
@@ -163,7 +212,9 @@ var ZoteroIntegrationBridge = {
         if (!workflowTag.startsWith("ai/")) {
             throw httpError(400, "workflow_tag must be an ai/* tag");
         }
-        const pointerHtml = requireString(request, "pointer_html");
+        const pointerHtml = request.pointer_html === undefined
+            ? null
+            : requireString(request, "pointer_html");
 
         await Zotero.DB.executeTransaction(async () => {
             const existingTags = item.getTags().map((entry) => entry.tag);
@@ -177,7 +228,9 @@ var ZoteroIntegrationBridge = {
             }
             item.addTag(workflowTag, 0);
             await item.save();
-            await updatePointerNote(item, pointerHtml);
+            if (pointerHtml !== null) {
+                await updatePointerNote(item, pointerHtml);
+            }
         });
         return { ok: true };
     },

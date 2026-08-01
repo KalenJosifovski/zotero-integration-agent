@@ -171,9 +171,16 @@ def _source_kind(item: ZoteroItem) -> str:
     """
     if any(
         attachment.get("content_type") == "application/pdf"
+        and Path(attachment.get("path", "")).is_file()
         for attachment in item.attachments
     ):
         return "pdf"
+    if any(
+        attachment.get("content_type") == "text/html"
+        and (Path(attachment.get("path", "")).parent / ".zotero-ft-cache").is_file()
+        for attachment in item.attachments
+    ):
+        return "snapshot"
     if item.fields.get("url"):
         return "webpage"
     return "metadata"

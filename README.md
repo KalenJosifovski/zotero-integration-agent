@@ -70,8 +70,10 @@ The bridge queues newly added regular items itself, including items that arrive
 through Zotero sync. Browser Connector saves may update an item several times,
 so the bridge waits until an item's updates have been quiet for three seconds
 before adding `status/to-read` and `ai/pending`. This prevents Connector
-metadata or attachment updates from overwriting the workflow tags. It waits up
-to 24 hours for a declared local attachment, then falls back to the item URL.
+metadata or attachment updates from overwriting the workflow tags. The worker
+waits briefly for PDF acquisition and up to 24 hours for a declared local
+attachment. It creates a literature note only from a local PDF or substantive
+extracted snapshot text; otherwise it marks the item `ai/needs-fulltext`.
 The packaged bridge supports Zotero 8–10, including the installed Zotero 9.0.6
 on this Mac.
 

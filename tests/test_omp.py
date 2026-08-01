@@ -33,8 +33,8 @@ def make_item(attachments: list[dict[str, str]]) -> ZoteroItem:
 class OmpSourceTests(unittest.TestCase):
     """Verify the agent receives the best available saved Zotero source."""
 
-    def test_snapshot_cache_precedes_raw_html(self) -> None:
-        """Prefer Zotero's extracted snapshot text over the raw HTML file."""
+    def test_snapshot_cache_is_used_with_a_pdf(self) -> None:
+        """Supply saved PDF and extracted snapshot text as local sources."""
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             snapshot = root / "article.html"
@@ -58,22 +58,22 @@ class OmpSourceTests(unittest.TestCase):
             "pdf_paths": [str(pdf)],
             "snapshot_text_paths": [str(extracted_text)],
             "snapshot_html_paths": [],
-            "url": "https://example.com/source",
+            "url": "",
         }
 
-    def test_prompt_requires_local_sources_before_browser(self) -> None:
-        """State local-first evidence handling in the OMP instruction."""
+    def test_prompt_forbids_browser_fallback(self) -> None:
+        """Require analysis to use only supplied local sources and metadata."""
         vocabulary = TagVocabulary.from_file(VOCABULARY_PATH)
         prompt = _prompt(make_item([]), vocabulary, "")
         payload = json.loads(prompt.split("\n\n")[-1])
 
         assert (
-            "Do not use the browser while any readable local source exists." in prompt
+            "Do not use a browser" in prompt
         )
-        assert payload["sources"]["url"] == "https://example.com/source"
+        assert payload["sources"]["url"] == ""
 
-    def test_raw_snapshot_html_is_used_without_extracted_text(self) -> None:
-        """Use the saved snapshot HTML when Zotero has no text cache."""
+    def test_raw_snapshot_html_is_not_supplied_without_extracted_text(self) -> None:
+        """Exclude a raw snapshot when Zotero has no extracted-text cache."""
         with tempfile.TemporaryDirectory() as temporary_directory:
             snapshot = Path(temporary_directory) / "article.html"
             snapshot.write_text(
@@ -84,4 +84,4 @@ class OmpSourceTests(unittest.TestCase):
             )
 
         assert sources["snapshot_text_paths"] == []
-        assert sources["snapshot_html_paths"] == [str(snapshot)]
+        assert sources["snapshot_html_paths"] == []

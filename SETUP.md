@@ -62,10 +62,11 @@ lost token, reinstall the bridge, then repeat this step.
      ends in `--ZOTEROITEMKEY.md`;
    - its frontmatter contains the matching `zotero_key` and `zotero_uri`;
    - the source Zotero item has one `ai/processed`, `ai/review`, `ai/failed`,
-     or `ai/handed-off`
+     `ai/handed-off`, or `ai/needs-fulltext`
      tag, a human-controlled `status/*` tag (initially `status/to-read`), and
      any approved canonical subject tags;
-   - Zotero has one child note with the **AI Literature Note** pointer.
+   - unless the item is `ai/needs-fulltext`, Zotero has one child note with the
+     **AI Literature Note** pointer.
 
 `ai/review` means the note was made but the suggested subject tags were not
 applied. Add or adjust tags manually; requeuing is unnecessary because the
@@ -74,12 +75,17 @@ Zotero agent will not rewrite an existing note.
 `agent.log`, fix the cause, then requeue.
 `ai/handed-off` means a requeued item already had its Markdown handoff note, so
 the worker left it untouched.
+`ai/needs-fulltext` means automatic retrieval did not provide a local PDF or a
+substantive extracted snapshot. No Markdown or Zotero pointer note was created;
+adding a PDF or snapshot attachment automatically returns the parent to
+`ai/pending`.
 
 The worker leaves a new item as `ai/pending` for 10 minutes to allow automatic
 PDF retrieval to finish. If Zotero reports a locally stored PDF or snapshot
-that has not downloaded yet, it instead waits for up to 24 hours. It reads local
-PDFs, then Zotero's extracted snapshot text, then raw snapshot HTML. Only after
-the applicable wait expires does it use the live URL.
+that has not downloaded yet, it instead waits for up to 24 hours. It creates a
+note only from a local PDF or an extracted snapshot-text cache of at least 10,000
+characters. It does not use raw snapshot HTML or the live URL as an automatic
+fallback.
 
 ## 5. Enable the scheduled worker
 

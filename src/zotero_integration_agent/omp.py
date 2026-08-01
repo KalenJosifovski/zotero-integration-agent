@@ -115,10 +115,9 @@ def _prompt(item: ZoteroItem, vocabulary: TagVocabulary, correction: str) -> str
     return "\n\n".join(
         part
         for part in [
-            "You create one literature note for a Zotero item. Read local sources in the supplied "
-            "priority order. Do not use the browser while any readable local source exists. Use the "
-            "browser URL only when no readable local source is supplied; otherwise analyse supplied "
-            "metadata. Do not write files or run shell commands.",
+            "You create one literature note for a Zotero item. Read only the supplied local "
+            "sources in priority order and the supplied metadata. Do not use a browser, write "
+            "files, or run shell commands.",
             "Return JSON only with exactly this shape: "
             '{"classification":{"subject_tags":["canonical/tag"],"needs_review":false},'
             '"note":{"summary":"...","key_findings":["..."],"methods":"...",'
@@ -136,11 +135,10 @@ def _sources(item: ZoteroItem) -> dict[str, list[str] | str]:
     """Return usable local sources in their required analysis priority.
 
     :param item: Zotero item with attachment descriptors
-    :returns: local source paths and optional live URL
+    :returns: local source paths without a live-URL fallback
     """
     pdf_paths: list[str] = []
     snapshot_text_paths: list[str] = []
-    snapshot_html_paths: list[str] = []
     for attachment in item.attachments:
         path = Path(attachment.get("path", ""))
         if not path.is_file():
@@ -151,13 +149,11 @@ def _sources(item: ZoteroItem) -> dict[str, list[str] | str]:
             extracted_text = path.parent / ".zotero-ft-cache"
             if extracted_text.is_file():
                 snapshot_text_paths.append(str(extracted_text))
-            else:
-                snapshot_html_paths.append(str(path))
     return {
         "pdf_paths": pdf_paths,
         "snapshot_text_paths": snapshot_text_paths,
-        "snapshot_html_paths": snapshot_html_paths,
-        "url": item.fields.get("url", ""),
+        "snapshot_html_paths": [],
+        "url": "",
     }
 
 

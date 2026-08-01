@@ -23,6 +23,7 @@ from zotero_integration_agent.tags import TagVocabulary
 
 SOURCE_WAIT_LIMIT = timedelta(hours=24)
 PDF_ACQUISITION_GRACE_PERIOD = timedelta(minutes=10)
+MINIMUM_SNAPSHOT_TEXT_CHARS = 10_000
 
 
 def process_one(settings: Settings, logger: logging.Logger) -> str:
@@ -48,6 +49,13 @@ def process_one(settings: Settings, logger: logging.Logger) -> str:
                 deferred_items.append(item.item_key)
                 continue
             store.clear_source_wait(item.item_key)
+            if (
+                not _existing_note_path(item, store, settings)
+                and not _has_full_text_source(item)
+            ):
+                client.apply(item, [], "ai/needs-fulltext")
+                logger.info("Marked %s as ai/needs-fulltext", item.item_key)
+                return f"Needs full text: {item.item_key}"
             try:
                 return _process_item(item, client, store, settings, logger)
             except (BridgeError, OmpError, OSError) as error:
@@ -189,7 +197,7 @@ def _wait_for_local_source(item: ZoteroItem, store: StateStore) -> bool:
     :param store: durable state for source wait timing
     :returns: whether processing should defer until a future worker run
     """
-    if _has_usable_local_source(item):
+    if _has_full_text_source(item):
         return False
     wait_limit = (
         SOURCE_WAIT_LIMIT
@@ -199,17 +207,24 @@ def _wait_for_local_source(item: ZoteroItem, store: StateStore) -> bool:
     return store.source_wait_elapsed(item.item_key) < wait_limit
 
 
-def _has_usable_local_source(item: ZoteroItem) -> bool:
-    """Return whether an item has a locally readable PDF or HTML snapshot.
+def _has_full_text_source(item: ZoteroItem) -> bool:
+    """Return whether an item has locally readable substantive full text.
 
     :param item: pending Zotero item
     :returns: whether a supported local source file exists
     """
-    return any(
-        attachment.get("content_type") in {"application/pdf", "text/html"}
-        and Path(attachment.get("path", "")).is_file()
-        for attachment in item.attachments
-    )
+    for attachment in item.attachments:
+        path = Path(attachment.get("path", ""))
+        if attachment.get("content_type") == "application/pdf" and path.is_file():
+            return True
+        if attachment.get("content_type") == "text/html":
+            extracted_text = path.parent / ".zotero-ft-cache"
+            if (
+                extracted_text.is_file()
+                and extracted_text.stat().st_size >= MINIMUM_SNAPSHOT_TEXT_CHARS
+            ):
+                return True
+    return False
 
 
 def _has_unavailable_local_attachment(item: ZoteroItem) -> bool:
