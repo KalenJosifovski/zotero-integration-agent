@@ -8,13 +8,13 @@
   <array>
     <string>/Users/KalenJosifovski/.pixi/bin/pixi</string>
     <string>run</string>
-    <string>intake-once</string>
+    <string>intake-run</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/Users/KalenJosifovski/zotero-integration-agent</string>
   <key>RunAtLoad</key>
   <true/>
-  <key>StartInterval</key>
-  <integer>600</integer>
+  <key>KeepAlive</key>
+  <true/>
 </dict>
 </plist>

@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 from pathlib import Path
 
 from zotero_integration_agent.bridge import ZoteroItem
@@ -11,6 +12,13 @@ from zotero_integration_agent.tags import TagVocabulary
 
 class OmpError(RuntimeError):
     """Signal that OMP did not produce a valid literature-note result."""
+
+
+class OmpDeadlineError(OmpError):
+    """Signal that the bounded analysis job exhausted its time budget."""
+
+
+ANALYSIS_BUDGET_SECONDS = 15 * 60
 
 
 def analyse_item(
@@ -31,9 +39,20 @@ def analyse_item(
     :returns: validated structured result
     :raises OmpError: OMP cannot provide valid structured output
     """
+    deadline = time.monotonic() + ANALYSIS_BUDGET_SECONDS
     correction = ""
     for attempt in range(corrections + 1):
-        output = _run_omp(item, vocabulary, omp_bin, model, correction)
+        remaining_seconds = deadline - time.monotonic()
+        if remaining_seconds <= 0:
+            raise OmpDeadlineError("OMP analysis exhausted its 15-minute budget")
+        output = _run_omp(
+            item,
+            vocabulary,
+            omp_bin,
+            model,
+            correction,
+            timeout_seconds=remaining_seconds,
+        )
         try:
             result = _extract_json(output)
             validate_result(result, vocabulary)
@@ -55,6 +74,8 @@ def _run_omp(
     omp_bin: str,
     model: str,
     correction: str,
+    *,
+    timeout_seconds: float = ANALYSIS_BUDGET_SECONDS,
 ) -> str:
     """Execute isolated OMP invocation.
 
@@ -72,21 +93,25 @@ def _run_omp(
         "--no-session",
         "--print",
         "--tools=read,browser",
-        "--max-time=10m",
+        "--max-time=15m",
         f"--model={model}",
         prompt,
     ]
-    completed = subprocess.run(
-        command,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=620,
-    )
-    if completed.returncode != 0:
-        raise OmpError(
-            completed.stderr.strip() or f"OMP exited with {completed.returncode}"
+    try:
+        completed = subprocess.run(
+            command,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
         )
+    except subprocess.TimeoutExpired as error:
+        raise OmpDeadlineError("OMP analysis exhausted its 15-minute budget") from error
+    if completed.returncode != 0:
+        message = completed.stderr.strip() or f"OMP exited with {completed.returncode}"
+        if "deadline exceeded" in message.lower():
+            raise OmpDeadlineError(message)
+        raise OmpError(message)
     return completed.stdout
 
 

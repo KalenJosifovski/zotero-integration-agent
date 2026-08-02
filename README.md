@@ -1,6 +1,6 @@
 # Zotero Integration Agent
 
-Local, scheduled processing for Zotero items tagged `ai/pending`.
+Local, bounded-concurrency processing for Zotero items tagged `ai/pending`.
 
 This project is deliberately separate from `~/zotero-migration`. The migration
 project is historical provenance and is not imported, modified, or used as a
@@ -61,7 +61,7 @@ existing Markdown note. Requeued items with an existing note are marked
    this handoff directly.
 3. Run `pixi run intake-init` to create the small local support directory and
    register the bridge token.
-4. Run `pixi run intake-once` to process one item manually.
+4. Run `pixi run intake-once` to process one source-gated batch manually.
 5. Install the bundled LaunchAgent after manual verification.
 
 See [SETUP.md](SETUP.md) for the precise activation and verification steps.
@@ -73,7 +73,11 @@ before adding `status/to-read` and `ai/pending`. This prevents Connector
 metadata or attachment updates from overwriting the workflow tags. The worker
 waits briefly for PDF acquisition and up to 24 hours for a declared local
 attachment. It creates a literature note only from a local PDF or substantive
-extracted snapshot text; otherwise it marks the item `ai/needs-fulltext`.
+extracted snapshot text from a web-native Zotero item; journal-like records
+require a local PDF. Otherwise it marks the item `ai/needs-fulltext`. OMP
+deadlines enter `ai/retry` twice before becoming terminal `ai/failed`.
+One persistent local worker drains ready backlogs with at most five concurrent
+OMP analyses, while keeping Zotero, Obsidian, and SQLite updates serial.
 The packaged bridge supports Zotero 8–10, including the installed Zotero 9.0.6
 on this Mac.
 

@@ -16,6 +16,16 @@ class ItemState:
     status: str
 
 
+@dataclass(frozen=True, slots=True)
+class RetryState:
+    """Record a retryable OMP deadline and its next eligible attempt."""
+
+    item_key: str
+    attempts: int
+    next_attempt_at: datetime
+    last_error: str
+
+
 class StateStore:
     """Own durable state without retaining source text or OMP responses."""
 
@@ -35,6 +45,16 @@ class StateStore:
                 status TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 last_error TEXT
+            )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS retry_schedule (
+                item_key TEXT PRIMARY KEY,
+                attempts INTEGER NOT NULL,
+                next_attempt_at TEXT NOT NULL,
+                last_error TEXT NOT NULL
             )
             """
         )
@@ -107,6 +127,78 @@ class StateStore:
                 last_error = excluded.last_error
             """,
             (item_key, _timestamp(), error[:1000]),
+        )
+        self._connection.commit()
+
+    def schedule_retry(
+        self,
+        item_key: str,
+        delay: timedelta,
+        error: str,
+        now: datetime | None = None,
+    ) -> RetryState:
+        """Schedule the next retry and return its durable state.
+
+        :param item_key: Zotero item key with a retryable deadline
+        :param delay: delay before the next attempt becomes eligible
+        :param error: concise OMP deadline diagnostic
+        :param now: current UTC time, supplied by tests when needed
+        :returns: scheduled retry state
+        """
+        current_time = now or datetime.now(UTC)
+        previous = self.retry_state(item_key)
+        attempts = (previous.attempts if previous else 0) + 1
+        next_attempt_at = current_time + delay
+        state = RetryState(item_key, attempts, next_attempt_at, error[:1000])
+        self._connection.execute(
+            """
+            INSERT INTO retry_schedule (item_key, attempts, next_attempt_at, last_error)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(item_key) DO UPDATE SET
+                attempts = excluded.attempts,
+                next_attempt_at = excluded.next_attempt_at,
+                last_error = excluded.last_error
+            """,
+            (item_key, attempts, next_attempt_at.isoformat(), state.last_error),
+        )
+        self._connection.commit()
+        return state
+
+    def retry_state(self, item_key: str) -> RetryState | None:
+        """Return retry state for one Zotero item, if any.
+
+        :param item_key: Zotero item key
+        :returns: retry state or ``None``
+        """
+        row = self._connection.execute(
+            "SELECT item_key, attempts, next_attempt_at, last_error "
+            "FROM retry_schedule WHERE item_key = ?",
+            (item_key,),
+        ).fetchone()
+        if not row:
+            return None
+        return RetryState(row[0], row[1], datetime.fromisoformat(row[2]), row[3])
+
+    def due_retry_keys(self, now: datetime | None = None) -> set[str]:
+        """Return keys whose retry deadline has passed.
+
+        :param now: current UTC time, supplied by tests when needed
+        :returns: due retry item keys
+        """
+        current_time = now or datetime.now(UTC)
+        rows = self._connection.execute(
+            "SELECT item_key FROM retry_schedule WHERE next_attempt_at <= ?",
+            (current_time.isoformat(),),
+        ).fetchall()
+        return {str(row[0]) for row in rows}
+
+    def clear_retry(self, item_key: str) -> None:
+        """Remove retry scheduling after success, terminal failure, or manual requeue.
+
+        :param item_key: Zotero item key
+        """
+        self._connection.execute(
+            "DELETE FROM retry_schedule WHERE item_key = ?", (item_key,)
         )
         self._connection.commit()
 

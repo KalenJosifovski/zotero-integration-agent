@@ -1,12 +1,20 @@
 """Tests for local-first OMP source selection."""
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from zotero_integration_agent.bridge import ZoteroItem
-from zotero_integration_agent.omp import _prompt, _sources
+from zotero_integration_agent.omp import (
+    OmpDeadlineError,
+    analyse_item,
+    _prompt,
+    _run_omp,
+    _sources,
+)
 from zotero_integration_agent.tags import TagVocabulary
 
 
@@ -27,6 +35,7 @@ def make_item(attachments: list[dict[str, str]]) -> ZoteroItem:
         fields={"url": "https://example.com/source"},
         tags=["ai/pending"],
         attachments=attachments,
+        item_type="webpage",
     )
 
 
@@ -85,3 +94,34 @@ class OmpSourceTests(unittest.TestCase):
 
         assert sources["snapshot_text_paths"] == []
         assert sources["snapshot_html_paths"] == []
+
+    def test_omp_timeout_becomes_isolated_omp_error(self) -> None:
+        """Translate a subprocess timeout into the worker's recoverable error type."""
+        vocabulary = TagVocabulary.from_file(VOCABULARY_PATH)
+        with patch(
+            "zotero_integration_agent.omp.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(["omp"], 620),
+        ) as run:
+            with self.assertRaises(OmpDeadlineError):
+                _run_omp(make_item([]), vocabulary, "omp", "model", "")
+
+        assert run.call_args.kwargs["timeout"] == 900
+        assert "--max-time=15m" in run.call_args.args[0]
+
+    def test_corrections_share_one_fifteen_minute_budget(self) -> None:
+        """Do not let a correction call extend an item's 15-minute queue slot."""
+        vocabulary = TagVocabulary.from_file(VOCABULARY_PATH)
+        with (
+            patch(
+                "zotero_integration_agent.omp._run_omp",
+                return_value="not json",
+            ) as run_omp,
+            patch(
+                "zotero_integration_agent.omp.time.monotonic",
+                side_effect=[0, 0, 901],
+            ),
+        ):
+            with self.assertRaises(OmpDeadlineError):
+                analyse_item(make_item([]), vocabulary, "omp", "model", corrections=1)
+
+        run_omp.assert_called_once()

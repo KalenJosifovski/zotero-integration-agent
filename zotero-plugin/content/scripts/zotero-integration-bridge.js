@@ -4,6 +4,14 @@ const BRIDGE_PREFIX = "/zotero-integration/v1";
 const TOKEN_PREF = "extensions.zoteroIntegrationBridge.bridgeToken";
 const POINTER_MARKER = "<!-- zotero-integration-agent -->";
 const CONNECTOR_SETTLE_DELAY_MS = 3000;
+const MINIMUM_SNAPSHOT_TEXT_CHARS = 200;
+const WEB_NATIVE_ITEM_TYPES = new Set([
+    "blogPost",
+    "encyclopediaArticle",
+    "forumPost",
+    "newspaperArticle",
+    "webpage",
+]);
 
 var ZoteroIntegrationBridge = {
     endpoints: [],
@@ -13,6 +21,7 @@ var ZoteroIntegrationBridge = {
     async startup() {
         this.register("/setup", ["POST"], this.setup.bind(this));
         this.register("/pending", ["POST"], this.pending.bind(this));
+        this.register("/needs-fulltext", ["POST"], this.needsFulltext.bind(this));
         this.register("/apply", ["POST"], this.apply.bind(this));
         this.notifierId = Zotero.Notifier.registerObserver(
             {
@@ -66,10 +75,7 @@ var ZoteroIntegrationBridge = {
 
     scheduleNeedsFulltextParents(ids) {
         for (const attachment of Zotero.Items.get(ids)) {
-            const isFullTextAttachment = attachment
-                && attachment.isAttachment()
-                && ["application/pdf", "text/html"].includes(attachment.attachmentContentType);
-            if (!isFullTextAttachment || !attachment.parentItemID) {
+            if (!attachment || !attachment.isAttachment() || !attachment.parentItemID) {
                 continue;
             }
             const parent = Zotero.Items.get(attachment.parentItemID);
@@ -103,6 +109,9 @@ var ZoteroIntegrationBridge = {
             || item.deleted
             || !item.getTags().some((entry) => entry.tag === "ai/needs-fulltext")
         ) {
+            return;
+        }
+        if (!await itemHasUsableSource(item)) {
             return;
         }
         item.removeTag("ai/needs-fulltext");
@@ -184,17 +193,31 @@ var ZoteroIntegrationBridge = {
     async pending(data) {
         const request = parseRequest(data);
         this.authorize(request);
+        const limit = Math.max(1, Math.min(Number(request.limit) || 1, 25));
+        return {
+            items: await this.itemsWithTag("ai/pending", limit),
+            retry_items: await this.itemsWithTag("ai/retry", limit),
+        };
+    },
+
+    async needsFulltext(data) {
+        const request = parseRequest(data);
+        this.authorize(request);
+        const limit = Math.max(1, Math.min(Number(request.limit) || 1, 500));
+        return { items: await this.itemsWithTag("ai/needs-fulltext", limit) };
+    },
+
+    async itemsWithTag(tag, limit) {
         const search = new Zotero.Search();
         search.libraryID = Zotero.Libraries.userLibraryID;
-        search.addCondition("tag", "is", "ai/pending");
+        search.addCondition("tag", "is", tag);
         const ids = await search.search();
-        const limit = Math.max(1, Math.min(Number(request.limit) || 1, 25));
         const items = ids
             .map((id) => Zotero.Items.get(id))
             .filter((item) => item && item.isRegularItem() && !item.deleted)
             .sort((left, right) => left.dateAdded.localeCompare(right.dateAdded))
             .slice(0, limit);
-        return { items: await Promise.all(items.map((item) => serialiseItem(item))) };
+        return Promise.all(items.map((item) => serialiseItem(item)));
     },
 
     async apply(data) {
@@ -265,6 +288,7 @@ async function serialiseItem(item) {
     return {
         library_id: item.libraryID,
         item_key: item.key,
+        item_type: item.itemType || "",
         title: item.getField("title") || "Untitled",
         creators: item.getCreators().map((creator) => ({
             first_name: creator.firstName || "",
@@ -275,6 +299,40 @@ async function serialiseItem(item) {
         tags: item.getTags().map((entry) => entry.tag),
         attachments,
     };
+}
+
+async function itemHasUsableSource(item) {
+    for (const id of item.getAttachments()) {
+        const attachment = Zotero.Items.get(id);
+        if (!attachment) {
+            continue;
+        }
+        const path = await attachment.getFilePathAsync();
+        if (!path) {
+            continue;
+        }
+        if (attachment.attachmentContentType === "application/pdf") {
+            return true;
+        }
+        if (
+            attachment.attachmentContentType === "text/html"
+            && WEB_NATIVE_ITEM_TYPES.has(item.itemType)
+            && await snapshotTextIsUsable(path)
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+async function snapshotTextIsUsable(snapshotPath) {
+    const cachePath = snapshotPath.replace(/[^/\\]+$/, ".zotero-ft-cache");
+    try {
+        const text = await Zotero.File.getContentsAsync(cachePath);
+        return text.replace(/\s/g, "").length >= MINIMUM_SNAPSHOT_TEXT_CHARS;
+    } catch (_error) {
+        return false;
+    }
 }
 
 async function updatePointerNote(parentItem, pointerHtml) {

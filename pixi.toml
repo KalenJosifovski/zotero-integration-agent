@@ -8,6 +8,9 @@ python = "3.11.*"
 
 [tasks]
 test = "PYTHONPATH=src python -m unittest discover -s tests -v"
+test-bridge = "node --test tests/test_bridge.mjs"
 check = "PYTHONPATH=src python -m compileall -q src tests"
 intake-init = "PYTHONPATH=src python -m zotero_integration_agent init"
+intake-run = "PYTHONPATH=src python -m zotero_integration_agent run"
 intake-once = "PYTHONPATH=src python -m zotero_integration_agent run-once"
+intake-requeue-eligible-needs = "PYTHONPATH=src python -m zotero_integration_agent requeue-eligible-needs"

@@ -1,9 +1,15 @@
-"""Process one pending Zotero item without creating per-item files."""
+"""Run the bounded-concurrency Zotero-to-Wiki handoff worker."""
 
+import fcntl
 import hashlib
 import json
 import logging
 import secrets
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -16,63 +22,202 @@ from zotero_integration_agent.markdown import (
     render_note,
     write_note,
 )
-from zotero_integration_agent.omp import OmpError, analyse_item
+from zotero_integration_agent.omp import OmpDeadlineError, OmpError, analyse_item
 from zotero_integration_agent.state import ItemState, StateStore
 from zotero_integration_agent.tags import TagVocabulary
 
 
 SOURCE_WAIT_LIMIT = timedelta(hours=24)
 PDF_ACQUISITION_GRACE_PERIOD = timedelta(minutes=10)
-MINIMUM_SNAPSHOT_TEXT_CHARS = 10_000
+MINIMUM_SNAPSHOT_TEXT_CHARS = 200
+MAX_CONCURRENT_ANALYSES = 5
+IDLE_POLL_SECONDS = 600
+WEB_NATIVE_ITEM_TYPES = frozenset(
+    {"blogPost", "encyclopediaArticle", "forumPost", "newspaperArticle", "webpage"}
+)
+RETRY_DELAYS = (timedelta(minutes=15), timedelta(minutes=45))
 
 
-def process_one(settings: Settings, logger: logging.Logger) -> str:
-    """Process first pending Zotero item and return concise outcome.
+@dataclass(frozen=True, slots=True)
+class BatchOutcome:
+    """Summarise one queue scan and its selected analysis batch."""
+
+    analysed: int = 0
+    deferred: int = 0
+    state_changes: int = 0
+    failed: int = 0
+
+    @property
+    def made_progress(self) -> bool:
+        """Return whether this batch changed any item state or made a note."""
+        return bool(self.analysed or self.state_changes or self.failed)
+
+    @property
+    def message(self) -> str:
+        """Return a concise human-readable outcome."""
+        if self.made_progress:
+            return (
+                f"Analysed {self.analysed}; state changes {self.state_changes}; "
+                f"failed {self.failed}; deferred {self.deferred}."
+            )
+        if self.deferred:
+            return f"Waiting for PDF acquisition or local attachments: {self.deferred}."
+        return "No pending Zotero items."
+
+
+def run_once(settings: Settings, logger: logging.Logger) -> str:
+    """Run one source-gated concurrent batch when no supervisor owns the lock.
 
     :param settings: local integration-agent settings
     :param logger: configured application logger
-    :returns: processing outcome string
+    :returns: concise batch outcome
     """
+    with _worker_lock(settings.support_dir / "worker.lock") as acquired:
+        if not acquired:
+            return "Worker already running."
+        return process_batch(settings, logger).message
+
+
+def run_forever(
+    settings: Settings,
+    logger: logging.Logger,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Continuously drain ready batches and poll only while idle.
+
+    :param settings: local integration-agent settings
+    :param logger: configured application logger
+    :param sleep: injectable idle wait function
+    """
+    with _worker_lock(settings.support_dir / "worker.lock") as acquired:
+        if not acquired:
+            logger.warning("Worker already running; exiting duplicate supervisor")
+            return
+        while True:
+            try:
+                outcome = process_batch(settings, logger)
+            except (BridgeError, OSError) as error:
+                logger.exception("Queue scan failed: %s", error)
+                outcome = BatchOutcome()
+            if not outcome.made_progress:
+                sleep(IDLE_POLL_SECONDS)
+
+
+def process_batch(
+    settings: Settings,
+    logger: logging.Logger,
+    *,
+    max_workers: int = MAX_CONCURRENT_ANALYSES,
+) -> BatchOutcome:
+    """Process up to ``max_workers`` ready items after one queue scan.
+
+    :param settings: local integration-agent settings
+    :param logger: configured application logger
+    :param max_workers: maximum simultaneous OMP analyses
+    :returns: summary of source gating and completed work
+    :raises BridgeError: the local Zotero bridge cannot be queried
+    :raises ValueError: ``max_workers`` is not positive
+    """
+    if max_workers < 1:
+        raise ValueError("max_workers must be positive")
     token = settings.token_path.read_text(encoding="utf-8").strip()
     client = BridgeClient(settings.bridge_url, token)
-    items = client.pending_items()
-    if not items:
-        return "No pending Zotero items."
-
     store = StateStore(settings.state_path)
     try:
-        deferred_items: list[str] = []
+        queued = client.queued_items()
+        due_retry_keys = store.due_retry_keys()
+        retry_items = [item for item in queued.retry if item.item_key in due_retry_keys]
+        for item in queued.pending:
+            store.clear_retry(item.item_key)
+        items = [*retry_items, *queued.pending]
+        if not items:
+            return BatchOutcome()
+        ready_items: list[ZoteroItem] = []
+        deferred = 0
+        state_changes = 0
+        failed = 0
         for item in items:
-            if not _existing_note_path(
-                item, store, settings
-            ) and _wait_for_local_source(item, store):
-                deferred_items.append(item.item_key)
+            if _existing_note_path(item, store, settings):
+                try:
+                    _handoff_existing_item(item, client, store, settings, logger)
+                    state_changes += 1
+                except (BridgeError, OSError) as error:
+                    retry_scheduled = _record_failure(item, client, store, logger, error)
+                    state_changes += retry_scheduled
+                    failed += 1 - retry_scheduled
+                continue
+            if _wait_for_local_source(item, store):
+                deferred += 1
                 continue
             store.clear_source_wait(item.item_key)
-            if (
-                not _existing_note_path(item, store, settings)
-                and not _has_full_text_source(item)
-            ):
+            if not _has_full_text_source(item):
                 client.apply(item, [], "ai/needs-fulltext")
                 logger.info("Marked %s as ai/needs-fulltext", item.item_key)
-                return f"Needs full text: {item.item_key}"
-            try:
-                return _process_item(item, client, store, settings, logger)
-            except (BridgeError, OmpError, OSError) as error:
-                logger.exception("Processing %s failed", item.item_key)
-                store.record_failure(item.item_key, str(error))
+                state_changes += 1
+                continue
+            ready_items.append(item)
+
+        selected_items = ready_items[:max_workers]
+        if not selected_items:
+            return BatchOutcome(
+                deferred=deferred, state_changes=state_changes, failed=failed
+            )
+
+        vocabulary = TagVocabulary.from_file(settings.vocabulary_path)
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures: dict[Future[dict[str, object]], ZoteroItem] = {
+                executor.submit(
+                    analyse_item, item, vocabulary, settings.omp_bin, settings.model
+                ): item
+                for item in selected_items
+            }
+            analysed = 0
+            for future in as_completed(futures):
+                item = futures[future]
                 try:
-                    client.apply(
-                        item, [], "ai/failed", pointer_html(_known_path(store, item))
+                    _commit_analysis(
+                        item, future.result(), client, store, settings, logger
                     )
-                except BridgeError:
-                    logger.exception(
-                        "Could not mark %s as ai/failed in Zotero", item.item_key
-                    )
-                return f"Failed {item.item_key}: {error}"
-        return f"Waiting for PDF acquisition or local attachments: {', '.join(deferred_items)}"
+                    analysed += 1
+                except (BridgeError, OmpError, OSError) as error:
+                    retry_scheduled = _record_failure(item, client, store, logger, error)
+                    state_changes += retry_scheduled
+                    failed += 1 - retry_scheduled
+        return BatchOutcome(
+            analysed=analysed,
+            deferred=deferred,
+            state_changes=state_changes,
+            failed=failed,
+        )
     finally:
         store.close()
+
+
+@contextmanager
+def _worker_lock(path: Path) -> Iterator[bool]:
+    """Yield whether this process exclusively owns the local worker lock.
+
+    The operating system releases the advisory lock automatically if the worker
+    crashes, leaving pending Zotero items safe to retry.
+
+    :param path: durable lock-file path in the support directory
+    :yields: whether the caller acquired exclusive ownership
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+", encoding="utf-8")
+    try:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
 
 
 def initialise(settings: Settings) -> str:
@@ -94,6 +239,31 @@ def initialise(settings: Settings) -> str:
     return f"Initialised Zotero Integration Agent at {settings.support_dir}"
 
 
+def requeue_eligible_needs(
+    settings: Settings, logger: logging.Logger, *, dry_run: bool = False
+) -> str:
+    """Requeue existing needs-fulltext items that satisfy the current source policy.
+
+    :param settings: local integration-agent settings
+    :param logger: configured application logger
+    :param dry_run: report eligible items without changing Zotero tags
+    :returns: concise migration outcome
+    :raises BridgeError: installed Zotero bridge is unavailable
+    """
+    token = settings.token_path.read_text(encoding="utf-8").strip()
+    client = BridgeClient(settings.bridge_url, token)
+    eligible_items = [
+        item for item in client.needs_fulltext_items() if _has_full_text_source(item)
+    ]
+    if dry_run:
+        keys = ", ".join(item.item_key for item in eligible_items) or "none"
+        return f"Would requeue {len(eligible_items)} items: {keys}."
+    for item in eligible_items:
+        client.apply(item, [], "ai/pending")
+        logger.info("Requeued %s under current source policy", item.item_key)
+    return f"Requeued {len(eligible_items)} eligible needs-fulltext items."
+
+
 def _process_item(
     item: ZoteroItem,
     client: BridgeClient,
@@ -110,25 +280,65 @@ def _process_item(
     :param logger: configured application logger
     :returns: processing outcome string
     """
-    handed_off_path = _existing_note_path(item, store, settings)
-    if handed_off_path:
-        workflow_tag = "ai/handed-off"
-        client.apply(item, [], workflow_tag, pointer_html(handed_off_path))
-        store.save(
-            ItemState(
-                item_key=item.item_key,
-                relative_path=handed_off_path,
-                source_fingerprint=_fingerprint(item),
-                status=workflow_tag,
-            )
-        )
-        logger.info(
-            "Skipped %s: note already handed off at %s", item.item_key, handed_off_path
-        )
-        return f"Skipped {item.item_key}: already handed off."
+    if _existing_note_path(item, store, settings):
+        return _handoff_existing_item(item, client, store, settings, logger)
 
     vocabulary = TagVocabulary.from_file(settings.vocabulary_path)
     result = analyse_item(item, vocabulary, settings.omp_bin, settings.model)
+    return _commit_analysis(item, result, client, store, settings, logger)
+
+
+def _handoff_existing_item(
+    item: ZoteroItem,
+    client: BridgeClient,
+    store: StateStore,
+    settings: Settings,
+    logger: logging.Logger,
+) -> str:
+    """Mark an existing Markdown note as handed off without analysing it.
+
+    :param item: pending Zotero item with an existing Markdown handoff
+    :param client: authenticated bridge client
+    :param store: durable local state store
+    :param settings: local integration-agent settings
+    :param logger: configured application logger
+    :returns: concise handoff outcome
+    """
+    handed_off_path = _existing_note_path(item, store, settings)
+    if not handed_off_path:
+        raise OSError(f"Existing note disappeared for {item.item_key}")
+    workflow_tag = "ai/handed-off"
+    client.apply(item, [], workflow_tag, pointer_html(handed_off_path))
+    store.save(
+        ItemState(
+            item_key=item.item_key,
+            relative_path=handed_off_path,
+            source_fingerprint=_fingerprint(item),
+            status=workflow_tag,
+        )
+    )
+    logger.info("Skipped %s: note already handed off at %s", item.item_key, handed_off_path)
+    return f"Skipped {item.item_key}: already handed off."
+
+
+def _commit_analysis(
+    item: ZoteroItem,
+    result: dict[str, object],
+    client: BridgeClient,
+    store: StateStore,
+    settings: Settings,
+    logger: logging.Logger,
+) -> str:
+    """Write one completed OMP analysis and apply its Zotero-side result.
+
+    :param item: analysed Zotero item
+    :param result: validated OMP result
+    :param client: authenticated bridge client
+    :param store: durable local state store
+    :param settings: local integration-agent settings
+    :param logger: configured application logger
+    :returns: concise processing outcome
+    """
     classification = _mapping(result, "classification")
     needs_review = bool(classification["needs_review"])
     subject_tags = (
@@ -140,6 +350,7 @@ def _process_item(
     markdown = render_note(item, result)
     write_note(note_path, markdown)
     client.apply(item, subject_tags, workflow_tag, pointer_html(filename))
+    store.clear_retry(item.item_key)
     store.save(
         ItemState(
             item_key=item.item_key,
@@ -150,6 +361,47 @@ def _process_item(
     )
     logger.info("Processed %s as %s", item.item_key, workflow_tag)
     return f"Processed {item.item_key} as {workflow_tag}."
+
+
+def _record_failure(
+    item: ZoteroItem,
+    client: BridgeClient,
+    store: StateStore,
+    logger: logging.Logger,
+    error: Exception,
+) -> int:
+    """Persist and apply an isolated item-processing failure.
+
+    :param item: failed Zotero item
+    :param client: authenticated bridge client
+    :param store: durable local state store
+    :param logger: configured application logger
+    :param error: source error from analysis or result application
+    """
+    logger.error("Processing %s failed", item.item_key, exc_info=error)
+    if isinstance(error, OmpDeadlineError):
+        retry_state = store.retry_state(item.item_key)
+        attempts = retry_state.attempts if retry_state else 0
+        if attempts < len(RETRY_DELAYS):
+            state = store.schedule_retry(item.item_key, RETRY_DELAYS[attempts], str(error))
+            try:
+                client.apply(item, [], "ai/retry", pointer_html(_known_path(store, item)))
+                logger.info(
+                    "Scheduled retry %s for %s at %s",
+                    state.attempts,
+                    item.item_key,
+                    state.next_attempt_at.isoformat(),
+                )
+                return 1
+            except BridgeError:
+                logger.exception("Could not mark %s as ai/retry in Zotero", item.item_key)
+    store.record_failure(item.item_key, str(error))
+    store.clear_retry(item.item_key)
+    try:
+        client.apply(item, [], "ai/failed", pointer_html(_known_path(store, item)))
+    except BridgeError:
+        logger.exception("Could not mark %s as ai/failed in Zotero", item.item_key)
+    return 0
 
 
 def _existing_note_path(
@@ -217,14 +469,26 @@ def _has_full_text_source(item: ZoteroItem) -> bool:
         path = Path(attachment.get("path", ""))
         if attachment.get("content_type") == "application/pdf" and path.is_file():
             return True
-        if attachment.get("content_type") == "text/html":
-            extracted_text = path.parent / ".zotero-ft-cache"
-            if (
-                extracted_text.is_file()
-                and extracted_text.stat().st_size >= MINIMUM_SNAPSHOT_TEXT_CHARS
-            ):
-                return True
+        if (
+            item.item_type in WEB_NATIVE_ITEM_TYPES
+            and attachment.get("content_type") == "text/html"
+            and _snapshot_text_is_usable(path)
+        ):
+            return True
     return False
+
+
+def _snapshot_text_is_usable(snapshot_path: Path) -> bool:
+    """Return whether Zotero extracted enough non-whitespace snapshot text.
+
+    :param snapshot_path: local HTML snapshot path
+    :returns: whether its extracted-text cache is a usable web-native source
+    """
+    extracted_text = snapshot_path.parent / ".zotero-ft-cache"
+    if not extracted_text.is_file():
+        return False
+    text = extracted_text.read_text(encoding="utf-8", errors="ignore")
+    return sum(not character.isspace() for character in text) >= MINIMUM_SNAPSHOT_TEXT_CHARS
 
 
 def _has_unavailable_local_attachment(item: ZoteroItem) -> bool:

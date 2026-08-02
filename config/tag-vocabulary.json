@@ -63,7 +63,7 @@
   },
   "max_total_subject_tags": 12,
   "agent_workflow_tags": [
-    "ai/pending", "ai/processed", "ai/review", "ai/failed"
+    "ai/pending", "ai/retry", "ai/processed", "ai/review", "ai/failed"
   ],
   "user_workflow_tags": [
     "status/to-read", "status/reading", "status/read",

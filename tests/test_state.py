@@ -38,3 +38,17 @@ class StateStoreTests(unittest.TestCase):
             store.close()
 
         assert elapsed == timedelta(hours=25)
+
+    def test_retry_schedule_tracks_attempts_and_due_time(self) -> None:
+        """Retain retry count and expose a retry once its delay elapses."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = StateStore(Path(temporary_directory) / "state.sqlite")
+            start = datetime(2026, 8, 2, tzinfo=UTC)
+            state = store.schedule_retry(
+                "ABCD1234", timedelta(minutes=15), "deadline", now=start
+            )
+            due = store.due_retry_keys(start + timedelta(minutes=15))
+            store.close()
+
+        assert state.attempts == 1
+        assert due == {"ABCD1234"}

@@ -21,6 +21,7 @@ class ZoteroItem:
     fields: dict[str, str]
     tags: list[str]
     attachments: list[dict[str, str]]
+    item_type: str = ""
 
     @classmethod
     def from_mapping(cls, raw: dict[str, object]) -> "ZoteroItem":
@@ -48,7 +49,16 @@ class ZoteroItem:
             fields={str(key): str(value) for key, value in fields.items()},
             tags=[str(tag) for tag in tags],
             attachments=[dict(attachment) for attachment in attachments],
+            item_type=str(raw.get("item_type", "")),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedItems:
+    """Represent separately bounded ordinary and retry queue entries."""
+
+    pending: list[ZoteroItem]
+    retry: list[ZoteroItem]
 
 
 class BridgeClient:
@@ -68,17 +78,36 @@ class BridgeClient:
         self._base_path = parsed.path.rstrip("/")
         self._token = token
 
-    def pending_items(self, limit: int = 25) -> list[ZoteroItem]:
-        """Return a bounded batch of pending Zotero items.
+    def queued_items(self, limit: int = 25) -> QueuedItems:
+        """Return separately bounded pending and retry Zotero items.
 
         :param limit: maximum number of pending items to return
-        :returns: pending items in Zotero creation order
+        :returns: ordinary pending and retry items in Zotero creation order
         :raises BridgeError: bridge request fails
         """
         payload = self._post("pending", {"limit": limit})
+        pending = payload.get("items")
+        retry = payload.get("retry_items", [])
+        if not isinstance(pending, list) or not isinstance(retry, list):
+            raise BridgeError("bridge queue response does not contain item lists")
+        return QueuedItems(
+            pending=[ZoteroItem.from_mapping(item) for item in pending],
+            retry=[ZoteroItem.from_mapping(item) for item in retry],
+        )
+
+    def needs_fulltext_items(self, limit: int = 500) -> list[ZoteroItem]:
+        """Return items currently awaiting a qualifying local source.
+
+        :param limit: maximum number of needs-fulltext items to return
+        :returns: items in Zotero creation order
+        :raises BridgeError: bridge request fails
+        """
+        payload = self._post("needs-fulltext", {"limit": limit})
         items = payload.get("items")
         if not isinstance(items, list):
-            raise BridgeError("bridge pending response does not contain an item list")
+            raise BridgeError(
+                "bridge needs-fulltext response does not contain an item list"
+            )
         return [ZoteroItem.from_mapping(item) for item in items]
 
     def apply(
