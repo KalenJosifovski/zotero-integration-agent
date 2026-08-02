@@ -17,6 +17,7 @@ from zotero_integration_agent.processor import (
     SOURCE_WAIT_LIMIT,
     BatchOutcome,
     _has_full_text_source,
+    _can_use_browser_fallback,
     _record_failure,
     _process_item,
     requeue_eligible_needs,
@@ -199,6 +200,65 @@ class ProcessorTests(unittest.TestCase):
             make_item(), [], "ai/needs-fulltext"
         )
 
+    def test_source_less_webpage_uses_controlled_browser_fallback(self) -> None:
+        """Analyse eligible web-native content through its canonical URL after grace."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            support_dir = root / "support"
+            support_dir.mkdir()
+            (support_dir / "bridge-token").write_text("token\n", encoding="utf-8")
+            settings = Settings(PROJECT_DIR, support_dir, root / "wiki")
+            item = ZoteroItem(
+                library_id=1,
+                item_key="WEBPAGE1",
+                title="A web page",
+                creators=[],
+                fields={"url": "https://example.com/post"},
+                tags=["ai/pending"],
+                attachments=[],
+                item_type="webpage",
+            )
+            with (
+                patch(
+                    "zotero_integration_agent.processor.BridgeClient"
+                ) as bridge_client,
+                patch.object(
+                    StateStore,
+                    "source_wait_elapsed",
+                    return_value=PDF_ACQUISITION_GRACE_PERIOD,
+                ),
+                patch(
+                    "zotero_integration_agent.processor.analyse_item",
+                    return_value={"classification": {"source_usable": False}},
+                ) as analyse,
+            ):
+                bridge_client.return_value.queued_items.return_value = QueuedItems(
+                    [item], []
+                )
+                outcome = process_batch(settings, logging.getLogger(__name__))
+
+        assert outcome.state_changes == 1
+        analyse.assert_called_once()
+        assert analyse.call_args.kwargs["browser_fallback"] is True
+        bridge_client.return_value.apply.assert_called_once_with(
+            item, [], "ai/needs-fulltext"
+        )
+
+    def test_journal_without_local_pdf_cannot_use_browser_fallback(self) -> None:
+        """Keep journal-like records local-PDF-only despite a canonical web URL."""
+        item = ZoteroItem(
+            library_id=1,
+            item_key="JOURNAL1",
+            title="A journal article",
+            creators=[],
+            fields={"url": "https://example.com/article"},
+            tags=["ai/pending"],
+            attachments=[],
+            item_type="journalArticle",
+        )
+
+        assert not _can_use_browser_fallback(item)
+
     def test_web_native_snapshot_is_accepted_with_small_text_floor(self) -> None:
         """Accept web-native extracted text without the former 10 KB cutoff."""
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -256,9 +316,7 @@ class ProcessorTests(unittest.TestCase):
         """Defer a new item briefly to allow automatic PDF retrieval."""
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = StateStore(Path(temporary_directory) / "state.sqlite")
-            with patch.object(
-                store, "source_wait_elapsed", return_value=timedelta()
-            ):
+            with patch.object(store, "source_wait_elapsed", return_value=timedelta()):
                 should_wait = _wait_for_local_source(make_item(), store)
             store.close()
 
@@ -294,7 +352,9 @@ class ProcessorTests(unittest.TestCase):
             maximum_active = 0
             lock = threading.Lock()
 
-            def analyse_concurrently(*_args: object) -> dict[str, object]:
+            def analyse_concurrently(
+                *_args: object, **_kwargs: object
+            ) -> dict[str, object]:
                 nonlocal active, maximum_active
                 with lock:
                     active += 1
@@ -314,7 +374,9 @@ class ProcessorTests(unittest.TestCase):
                 ) as analyse,
                 patch("zotero_integration_agent.processor._commit_analysis"),
             ):
-                bridge_client.return_value.queued_items.return_value = QueuedItems(items, [])
+                bridge_client.return_value.queued_items.return_value = QueuedItems(
+                    items, []
+                )
                 outcome = process_batch(
                     settings, logging.getLogger(__name__), max_workers=2
                 )
@@ -334,7 +396,9 @@ class ProcessorTests(unittest.TestCase):
             failed_item = make_ready_item(root, "FAILED01")
             ready_item = make_ready_item(root, "READY001")
 
-            def analyse_or_fail(item: ZoteroItem, *_args: object) -> dict[str, object]:
+            def analyse_or_fail(
+                item: ZoteroItem, *_args: object, **_kwargs: object
+            ) -> dict[str, object]:
                 if item.item_key == failed_item.item_key:
                     raise OmpError("synthetic OMP failure")
                 return {}
@@ -390,7 +454,9 @@ class ProcessorTests(unittest.TestCase):
                 patch(
                     "zotero_integration_agent.processor.BridgeClient"
                 ) as bridge_client,
-                patch("zotero_integration_agent.processor.analyse_item", return_value={}),
+                patch(
+                    "zotero_integration_agent.processor.analyse_item", return_value={}
+                ),
                 patch("zotero_integration_agent.processor._commit_analysis") as commit,
             ):
                 bridge_client.return_value.queued_items.return_value = QueuedItems(
@@ -420,6 +486,34 @@ class ProcessorTests(unittest.TestCase):
         assert state is not None and state.attempts == 1
         assert client.apply.call_args.args[2] == "ai/retry"
 
+    def test_browser_fallback_retries_once_then_requires_fulltext(self) -> None:
+        """Treat repeated browser access failure as missing content, not ai/failed."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            store = StateStore(root / "state.sqlite")
+            client = Mock()
+            first = _record_failure(
+                make_item(),
+                client,
+                store,
+                logging.getLogger(__name__),
+                OmpError("browser unavailable"),
+                browser_fallback=True,
+            )
+            second = _record_failure(
+                make_item(),
+                client,
+                store,
+                logging.getLogger(__name__),
+                OmpError("browser unavailable"),
+                browser_fallback=True,
+            )
+            store.close()
+
+        assert first == 1
+        assert second == 1
+        assert client.apply.call_args.args[2] == "ai/needs-fulltext"
+
     def test_requeue_eligible_needs_dry_run_does_not_change_zotero(self) -> None:
         """Report qualifying historical web snapshots before their explicit migration."""
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -445,7 +539,9 @@ class ProcessorTests(unittest.TestCase):
             with patch(
                 "zotero_integration_agent.processor.BridgeClient"
             ) as bridge_client:
-                bridge_client.return_value.needs_fulltext_items.return_value = [eligible_item]
+                bridge_client.return_value.needs_fulltext_items.return_value = [
+                    eligible_item
+                ]
                 outcome = requeue_eligible_needs(
                     settings, logging.getLogger(__name__), dry_run=True
                 )

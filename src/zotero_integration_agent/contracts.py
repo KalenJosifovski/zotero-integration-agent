@@ -19,11 +19,17 @@ REQUIRED_NOTE_FIELDS = (
 )
 
 
-def validate_result(result: dict[str, Any], vocabulary: TagVocabulary) -> None:
+def validate_result(
+    result: dict[str, Any],
+    vocabulary: TagVocabulary,
+    *,
+    require_source_usable: bool = False,
+) -> None:
     """Validate OMP result, agent tags, and literature-note structure.
 
     :param result: structured OMP output for one Zotero item
     :param vocabulary: controlled tag vocabulary
+    :param require_source_usable: require browser fallback to report usable page content
     :raises ContractValidationError: result does not satisfy the plugin contract
     """
     classification = _require_mapping(result, "classification")
@@ -31,6 +37,10 @@ def validate_result(result: dict[str, Any], vocabulary: TagVocabulary) -> None:
     needs_review = classification.get("needs_review")
     if not isinstance(needs_review, bool):
         raise ContractValidationError("classification.needs_review must be a boolean")
+    if require_source_usable and not isinstance(
+        classification.get("source_usable"), bool
+    ):
+        raise ContractValidationError("classification.source_usable must be a boolean")
     try:
         vocabulary.validate_subject_tags(tags)
     except TagValidationError as error:

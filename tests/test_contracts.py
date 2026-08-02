@@ -87,3 +87,13 @@ class ContractValidationTests(unittest.TestCase):
 
         with self.assertRaises(ContractValidationError):
             validate_result(result, self.vocabulary)
+
+    def test_browser_fallback_requires_explicit_source_assessment(self) -> None:
+        """Require browser fallback to distinguish full pages from landing pages."""
+        result = make_result()
+
+        with self.assertRaises(ContractValidationError):
+            validate_result(result, self.vocabulary, require_source_usable=True)
+
+        result["classification"]["source_usable"] = True
+        validate_result(result, self.vocabulary, require_source_usable=True)

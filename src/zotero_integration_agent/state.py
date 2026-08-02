@@ -18,12 +18,13 @@ class ItemState:
 
 @dataclass(frozen=True, slots=True)
 class RetryState:
-    """Record a retryable OMP deadline and its next eligible attempt."""
+    """Record one retryable analysis mode and its next eligible attempt."""
 
     item_key: str
     attempts: int
     next_attempt_at: datetime
     last_error: str
+    kind: str
 
 
 class StateStore:
@@ -54,10 +55,19 @@ class StateStore:
                 item_key TEXT PRIMARY KEY,
                 attempts INTEGER NOT NULL,
                 next_attempt_at TEXT NOT NULL,
-                last_error TEXT NOT NULL
+                last_error TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'analysis'
             )
             """
         )
+        columns = {
+            str(row[1])
+            for row in self._connection.execute("PRAGMA table_info(retry_schedule)")
+        }
+        if "kind" not in columns:
+            self._connection.execute(
+                "ALTER TABLE retry_schedule ADD COLUMN kind TEXT NOT NULL DEFAULT 'analysis'"
+            )
         self._connection.execute(
             """
             CREATE TABLE IF NOT EXISTS source_deferral (
@@ -66,6 +76,7 @@ class StateStore:
             )
             """
         )
+        self._connection.commit()
 
     def close(self) -> None:
         """Close SQLite connection."""
@@ -135,6 +146,7 @@ class StateStore:
         item_key: str,
         delay: timedelta,
         error: str,
+        kind: str = "analysis",
         now: datetime | None = None,
     ) -> RetryState:
         """Schedule the next retry and return its durable state.
@@ -142,24 +154,34 @@ class StateStore:
         :param item_key: Zotero item key with a retryable deadline
         :param delay: delay before the next attempt becomes eligible
         :param error: concise OMP deadline diagnostic
+        :param kind: retry mode, either ``analysis`` or ``browser``
         :param now: current UTC time, supplied by tests when needed
         :returns: scheduled retry state
         """
+        if kind not in {"analysis", "browser"}:
+            raise ValueError("retry kind must be analysis or browser")
         current_time = now or datetime.now(UTC)
         previous = self.retry_state(item_key)
-        attempts = (previous.attempts if previous else 0) + 1
+        attempts = (previous.attempts if previous and previous.kind == kind else 0) + 1
         next_attempt_at = current_time + delay
-        state = RetryState(item_key, attempts, next_attempt_at, error[:1000])
+        state = RetryState(item_key, attempts, next_attempt_at, error[:1000], kind)
         self._connection.execute(
             """
-            INSERT INTO retry_schedule (item_key, attempts, next_attempt_at, last_error)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO retry_schedule (item_key, attempts, next_attempt_at, last_error, kind)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(item_key) DO UPDATE SET
                 attempts = excluded.attempts,
                 next_attempt_at = excluded.next_attempt_at,
-                last_error = excluded.last_error
+                last_error = excluded.last_error,
+                kind = excluded.kind
             """,
-            (item_key, attempts, next_attempt_at.isoformat(), state.last_error),
+            (
+                item_key,
+                attempts,
+                next_attempt_at.isoformat(),
+                state.last_error,
+                state.kind,
+            ),
         )
         self._connection.commit()
         return state
@@ -171,13 +193,15 @@ class StateStore:
         :returns: retry state or ``None``
         """
         row = self._connection.execute(
-            "SELECT item_key, attempts, next_attempt_at, last_error "
+            "SELECT item_key, attempts, next_attempt_at, last_error, kind "
             "FROM retry_schedule WHERE item_key = ?",
             (item_key,),
         ).fetchone()
         if not row:
             return None
-        return RetryState(row[0], row[1], datetime.fromisoformat(row[2]), row[3])
+        return RetryState(
+            row[0], row[1], datetime.fromisoformat(row[2]), row[3], row[4]
+        )
 
     def due_retry_keys(self, now: datetime | None = None) -> set[str]:
         """Return keys whose retry deadline has passed.

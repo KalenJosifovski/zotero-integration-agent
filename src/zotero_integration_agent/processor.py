@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from zotero_integration_agent.bridge import BridgeClient, BridgeError, ZoteroItem
 from zotero_integration_agent.config import Settings
@@ -36,6 +37,7 @@ WEB_NATIVE_ITEM_TYPES = frozenset(
     {"blogPost", "encyclopediaArticle", "forumPost", "newspaperArticle", "webpage"}
 )
 RETRY_DELAYS = (timedelta(minutes=15), timedelta(minutes=45))
+BROWSER_RETRY_DELAYS = (timedelta(minutes=45),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,35 +130,47 @@ def process_batch(
         queued = client.queued_items()
         due_retry_keys = store.due_retry_keys()
         retry_items = [item for item in queued.retry if item.item_key in due_retry_keys]
+        retry_kinds = {
+            item.item_key: store.retry_state(item.item_key).kind
+            for item in retry_items
+            if store.retry_state(item.item_key) is not None
+        }
         for item in queued.pending:
             store.clear_retry(item.item_key)
         items = [*retry_items, *queued.pending]
         if not items:
             return BatchOutcome()
-        ready_items: list[ZoteroItem] = []
+        ready_items: list[tuple[ZoteroItem, bool]] = []
         deferred = 0
         state_changes = 0
         failed = 0
         for item in items:
+            browser_retry = retry_kinds.get(item.item_key) == "browser"
             if _existing_note_path(item, store, settings):
                 try:
                     _handoff_existing_item(item, client, store, settings, logger)
                     state_changes += 1
                 except (BridgeError, OSError) as error:
-                    retry_scheduled = _record_failure(item, client, store, logger, error)
+                    retry_scheduled = _record_failure(
+                        item, client, store, logger, error
+                    )
                     state_changes += retry_scheduled
                     failed += 1 - retry_scheduled
                 continue
-            if _wait_for_local_source(item, store):
+            if not browser_retry and _wait_for_local_source(item, store):
                 deferred += 1
                 continue
             store.clear_source_wait(item.item_key)
             if not _has_full_text_source(item):
+                if _can_use_browser_fallback(item):
+                    ready_items.append((item, True))
+                    continue
                 client.apply(item, [], "ai/needs-fulltext")
+                store.clear_retry(item.item_key)
                 logger.info("Marked %s as ai/needs-fulltext", item.item_key)
                 state_changes += 1
                 continue
-            ready_items.append(item)
+            ready_items.append((item, False))
 
         selected_items = ready_items[:max_workers]
         if not selected_items:
@@ -166,22 +180,42 @@ def process_batch(
 
         vocabulary = TagVocabulary.from_file(settings.vocabulary_path)
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures: dict[Future[dict[str, object]], ZoteroItem] = {
+            futures: dict[Future[dict[str, object]], tuple[ZoteroItem, bool]] = {
                 executor.submit(
-                    analyse_item, item, vocabulary, settings.omp_bin, settings.model
-                ): item
-                for item in selected_items
+                    analyse_item,
+                    item,
+                    vocabulary,
+                    settings.omp_bin,
+                    settings.model,
+                    browser_fallback=browser_fallback,
+                ): (item, browser_fallback)
+                for item, browser_fallback in selected_items
             }
             analysed = 0
             for future in as_completed(futures):
-                item = futures[future]
+                item, browser_fallback = futures[future]
                 try:
-                    _commit_analysis(
-                        item, future.result(), client, store, settings, logger
-                    )
+                    result = future.result()
+                    if browser_fallback and not _browser_source_is_usable(result):
+                        client.apply(item, [], "ai/needs-fulltext")
+                        store.clear_retry(item.item_key)
+                        logger.info(
+                            "Marked %s as ai/needs-fulltext after browser fallback",
+                            item.item_key,
+                        )
+                        state_changes += 1
+                        continue
+                    _commit_analysis(item, result, client, store, settings, logger)
                     analysed += 1
                 except (BridgeError, OmpError, OSError) as error:
-                    retry_scheduled = _record_failure(item, client, store, logger, error)
+                    retry_scheduled = _record_failure(
+                        item,
+                        client,
+                        store,
+                        logger,
+                        error,
+                        browser_fallback=browser_fallback,
+                    )
                     state_changes += retry_scheduled
                     failed += 1 - retry_scheduled
         return BatchOutcome(
@@ -317,7 +351,9 @@ def _handoff_existing_item(
             status=workflow_tag,
         )
     )
-    logger.info("Skipped %s: note already handed off at %s", item.item_key, handed_off_path)
+    logger.info(
+        "Skipped %s: note already handed off at %s", item.item_key, handed_off_path
+    )
     return f"Skipped {item.item_key}: already handed off."
 
 
@@ -369,6 +405,8 @@ def _record_failure(
     store: StateStore,
     logger: logging.Logger,
     error: Exception,
+    *,
+    browser_fallback: bool = False,
 ) -> int:
     """Persist and apply an isolated item-processing failure.
 
@@ -377,15 +415,22 @@ def _record_failure(
     :param store: durable local state store
     :param logger: configured application logger
     :param error: source error from analysis or result application
+    :param browser_fallback: use the bounded browser-fallback retry policy
     """
     logger.error("Processing %s failed", item.item_key, exc_info=error)
+    if browser_fallback and isinstance(error, OmpError):
+        return _record_browser_fallback_failure(item, client, store, logger, error)
     if isinstance(error, OmpDeadlineError):
         retry_state = store.retry_state(item.item_key)
         attempts = retry_state.attempts if retry_state else 0
         if attempts < len(RETRY_DELAYS):
-            state = store.schedule_retry(item.item_key, RETRY_DELAYS[attempts], str(error))
+            state = store.schedule_retry(
+                item.item_key, RETRY_DELAYS[attempts], str(error)
+            )
             try:
-                client.apply(item, [], "ai/retry", pointer_html(_known_path(store, item)))
+                client.apply(
+                    item, [], "ai/retry", pointer_html(_known_path(store, item))
+                )
                 logger.info(
                     "Scheduled retry %s for %s at %s",
                     state.attempts,
@@ -394,7 +439,9 @@ def _record_failure(
                 )
                 return 1
             except BridgeError:
-                logger.exception("Could not mark %s as ai/retry in Zotero", item.item_key)
+                logger.exception(
+                    "Could not mark %s as ai/retry in Zotero", item.item_key
+                )
     store.record_failure(item.item_key, str(error))
     store.clear_retry(item.item_key)
     try:
@@ -402,6 +449,60 @@ def _record_failure(
     except BridgeError:
         logger.exception("Could not mark %s as ai/failed in Zotero", item.item_key)
     return 0
+
+
+def _record_browser_fallback_failure(
+    item: ZoteroItem,
+    client: BridgeClient,
+    store: StateStore,
+    logger: logging.Logger,
+    error: OmpError,
+) -> int:
+    """Retry one browser fallback once, then conservatively require full text.
+
+    :param item: web-native item whose browser fallback failed
+    :param client: authenticated bridge client
+    :param store: durable retry state
+    :param logger: configured application logger
+    :param error: browser-enabled OMP error
+    :returns: one when Zotero state changed, otherwise zero
+    """
+    retry_state = store.retry_state(item.item_key)
+    attempts = (
+        retry_state.attempts if retry_state and retry_state.kind == "browser" else 0
+    )
+    if attempts < len(BROWSER_RETRY_DELAYS):
+        state = store.schedule_retry(
+            item.item_key,
+            BROWSER_RETRY_DELAYS[attempts],
+            str(error),
+            kind="browser",
+        )
+        try:
+            client.apply(item, [], "ai/retry", pointer_html(_known_path(store, item)))
+            logger.info(
+                "Scheduled browser fallback retry %s for %s at %s",
+                state.attempts,
+                item.item_key,
+                state.next_attempt_at.isoformat(),
+            )
+            return 1
+        except BridgeError:
+            logger.exception("Could not mark %s as ai/retry in Zotero", item.item_key)
+            return 0
+    store.clear_retry(item.item_key)
+    try:
+        client.apply(item, [], "ai/needs-fulltext")
+        logger.info(
+            "Marked %s as ai/needs-fulltext after browser fallback failure",
+            item.item_key,
+        )
+        return 1
+    except BridgeError:
+        logger.exception(
+            "Could not mark %s as ai/needs-fulltext in Zotero", item.item_key
+        )
+        return 0
 
 
 def _existing_note_path(
@@ -478,6 +579,29 @@ def _has_full_text_source(item: ZoteroItem) -> bool:
     return False
 
 
+def _can_use_browser_fallback(item: ZoteroItem) -> bool:
+    """Return whether an item has a safe canonical URL for browser fallback.
+
+    :param item: source-less Zotero item
+    :returns: whether it is a supported web-native item with an HTTP(S) URL
+    """
+    if item.item_type not in WEB_NATIVE_ITEM_TYPES:
+        return False
+    url = item.fields.get("url", "")
+    parsed = urlparse(url)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _browser_source_is_usable(result: dict[str, object]) -> bool:
+    """Return the browser fallback's explicit substantive-page assessment.
+
+    :param result: validated browser-fallback OMP result
+    :returns: whether the supplied page held substantive readable content
+    """
+    classification = _mapping(result, "classification")
+    return classification.get("source_usable") is True
+
+
 def _snapshot_text_is_usable(snapshot_path: Path) -> bool:
     """Return whether Zotero extracted enough non-whitespace snapshot text.
 
@@ -488,7 +612,10 @@ def _snapshot_text_is_usable(snapshot_path: Path) -> bool:
     if not extracted_text.is_file():
         return False
     text = extracted_text.read_text(encoding="utf-8", errors="ignore")
-    return sum(not character.isspace() for character in text) >= MINIMUM_SNAPSHOT_TEXT_CHARS
+    return (
+        sum(not character.isspace() for character in text)
+        >= MINIMUM_SNAPSHOT_TEXT_CHARS
+    )
 
 
 def _has_unavailable_local_attachment(item: ZoteroItem) -> bool:

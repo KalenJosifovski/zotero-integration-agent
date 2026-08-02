@@ -70,16 +70,24 @@ class OmpSourceTests(unittest.TestCase):
             "url": "",
         }
 
-    def test_prompt_forbids_browser_fallback(self) -> None:
+    def test_local_prompt_forbids_browser_fallback(self) -> None:
         """Require analysis to use only supplied local sources and metadata."""
         vocabulary = TagVocabulary.from_file(VOCABULARY_PATH)
         prompt = _prompt(make_item([]), vocabulary, "")
         payload = json.loads(prompt.split("\n\n")[-1])
 
-        assert (
-            "Do not use a browser" in prompt
-        )
+        assert "Do not use a browser" in prompt
         assert payload["sources"]["url"] == ""
+
+    def test_browser_fallback_prompt_allows_only_the_canonical_url(self) -> None:
+        """Expose the canonical URL only in the controlled web-native fallback."""
+        vocabulary = TagVocabulary.from_file(VOCABULARY_PATH)
+        prompt = _prompt(make_item([]), vocabulary, "", browser_fallback=True)
+        payload = json.loads(prompt.split("\n\n")[-1])
+
+        assert "Open only sources.url" in prompt
+        assert '"source_usable":true' in prompt
+        assert payload["sources"]["url"] == "https://example.com/source"
 
     def test_raw_snapshot_html_is_not_supplied_without_extracted_text(self) -> None:
         """Exclude a raw snapshot when Zotero has no extracted-text cache."""

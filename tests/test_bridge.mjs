@@ -10,7 +10,7 @@ const bridgeSource = readFileSync(
     "utf8",
 );
 
-function loadBridge(itemType, cacheText) {
+function loadBridge(itemType, cacheText, deleted = false) {
     const tags = ["ai/needs-fulltext"];
     let saved = false;
     const attachment = {
@@ -20,9 +20,10 @@ function loadBridge(itemType, cacheText) {
         getFilePathAsync: async () => "/tmp/snapshot.html",
     };
     const parent = {
-        deleted: false,
+        deleted,
         id: 1,
         itemType,
+        libraryID: 1,
         isRegularItem: () => true,
         getAttachments: () => [2],
         getTags: () => tags.map((tag) => ({ tag })),
@@ -35,7 +36,12 @@ function loadBridge(itemType, cacheText) {
     const context = {
         Zotero: {
             File: { getContentsAsync: async () => cacheText },
-            Items: { get: (id) => (id === 1 ? parent : attachment) },
+            Libraries: { userLibraryID: 1 },
+            Items: {
+                get: (id) => Array.isArray(id)
+                    ? id.map((entry) => (entry === 1 ? parent : attachment))
+                    : (id === 1 ? parent : attachment),
+            },
             debug: () => {},
         },
         clearTimeout,
@@ -61,4 +67,10 @@ test("usable web-native snapshots requeue needs-fulltext parents", async () => {
 
     assert.deepEqual(loaded.tags, ["ai/pending"]);
     assert.equal(loaded.saved(), true);
+});
+
+test("deleted Zotero-bin items cannot re-enter the AI queue", () => {
+    const loaded = loadBridge("webpage", "x".repeat(200), true);
+
+    assert.deepEqual(loaded.bridge.queueableItems([1]), []);
 });
